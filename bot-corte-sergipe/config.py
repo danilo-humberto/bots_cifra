@@ -1,0 +1,126 @@
+"""Gerenciamento de configurações e persistência local em config.json.
+
+Define as metas padrão por tipo de veículo (Moto e Carro), o tipo de veículo
+padrão para equipes ainda não mapeadas manualmente e o critério de contagem de
+Ordens de Serviço (OS únicas vs. todas as linhas concluídas).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+META_MOTO_PADRAO: int = 500
+META_CARRO_PADRAO: int = 60
+VEICULO_PADRAO: str = "Moto"
+VEICULOS_VALIDOS: tuple[str, ...] = ("Moto", "Carro")
+
+MODO_CONTAGEM_UNICA: str = "os_unica"
+MODO_CONTAGEM_LINHAS: str = "todas_linhas"
+MODOS_CONTAGEM_VALIDOS: tuple[str, ...] = (MODO_CONTAGEM_UNICA, MODO_CONTAGEM_LINHAS)
+MODO_CONTAGEM_PADRAO: str = MODO_CONTAGEM_UNICA
+
+CONFIG_PADRAO_PATH: Path = Path(__file__).resolve().parent / "config.json"
+
+
+def config_padrao() -> dict[str, Any]:
+    """Retorna uma cópia limpa das configurações padrão do sistema."""
+    return {
+        "metas": {
+            "Moto": META_MOTO_PADRAO,
+            "Carro": META_CARRO_PADRAO,
+        },
+        "veiculo_padrao": VEICULO_PADRAO,
+        "mapa_veiculos": {},
+        "modo_contagem_os": MODO_CONTAGEM_PADRAO,
+    }
+
+
+def _normalizar_veiculo(valor: Any, fallback: str = VEICULO_PADRAO) -> str:
+    """Normaliza o texto do tipo de veículo para 'Moto' ou 'Carro'."""
+    if not isinstance(valor, str):
+        return fallback
+    limpo = valor.strip().casefold()
+    if limpo == "moto":
+        return "Moto"
+    if limpo == "carro":
+        return "Carro"
+    return fallback
+
+
+def _normalizar_meta(valor: Any, fallback: int) -> int:
+    """Valida e converte uma meta para inteiro não-negativo."""
+    try:
+        numero = int(valor)
+    except (TypeError, ValueError):
+        return fallback
+    return numero if numero >= 0 else fallback
+
+
+def sanitizar_config(dados: dict[str, Any] | None) -> dict[str, Any]:
+    """Garante integridade estrutural da configuração aplicando fallbacks seguros."""
+    base = config_padrao()
+    if not isinstance(dados, dict):
+        return base
+
+    metas_raw = dados.get("metas", {})
+    if isinstance(metas_raw, dict):
+        base["metas"]["Moto"] = _normalizar_meta(metas_raw.get("Moto"), META_MOTO_PADRAO)
+        base["metas"]["Carro"] = _normalizar_meta(metas_raw.get("Carro"), META_CARRO_PADRAO)
+
+    base["veiculo_padrao"] = _normalizar_veiculo(dados.get("veiculo_padrao"), VEICULO_PADRAO)
+
+    mapa_raw = dados.get("mapa_veiculos", {})
+    mapa_limpo: dict[str, str] = {}
+    if isinstance(mapa_raw, dict):
+        for equipe, veiculo in mapa_raw.items():
+            if not isinstance(equipe, str):
+                continue
+            nome_equipe = equipe.strip()
+            if not nome_equipe:
+                continue
+            mapa_limpo[nome_equipe] = _normalizar_veiculo(veiculo, base["veiculo_padrao"])
+    base["mapa_veiculos"] = mapa_limpo
+
+    modo = dados.get("modo_contagem_os")
+    if isinstance(modo, str) and modo in MODOS_CONTAGEM_VALIDOS:
+        base["modo_contagem_os"] = modo
+
+    return base
+
+
+def carregar_config(caminho: Path | str | None = None) -> dict[str, Any]:
+    """Lê config.json do disco com fallback seguro caso o arquivo não exista ou esteja corrompido."""
+    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+    if not destino.exists():
+        return config_padrao()
+
+    try:
+        conteudo = json.loads(destino.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return config_padrao()
+
+    return sanitizar_config(conteudo)
+
+
+def salvar_config(config: dict[str, Any], caminho: Path | str | None = None) -> dict[str, Any]:
+    """Sanitiza e salva a configuração de forma atômica em config.json."""
+    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    config_limpa = sanitizar_config(deepcopy(config))
+
+    fd, tmp_path = tempfile.mkstemp(dir=destino.parent, prefix=".config_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as arquivo_tmp:
+            json.dump(config_limpa, arquivo_tmp, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, destino)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    return config_limpa

@@ -1,0 +1,2681 @@
+"""Camada analítica persistente em DuckDB (Modelo Estrela em 3 Tabelas).
+
+Arquitetura (definida em `migrations/001_schema_inicial.sql`):
+1. `equipes`          — Dimensão de colaboradores/equipes vinda da aba `'Códigos TOA'`
+                        de `Valores__Igua.xlsx` (código numérico normalizado, colaborador,
+                        função, contrato, cidade e tipo de veículo Moto/Carro).
+2. `servicos_valores` — Dimensão sem duplicidades dos tipos de serviço (`descricao_servico`)
+                        e seus valores unitários (`valor_concluido` e `valor_nao_concluido`),
+                        extraída da própria base de fechamento e editável no sistema.
+3. `fechamento`       — Tabela fato contendo todas as 46 colunas originais da base de
+                        fechamento (`base_fechamento.xlsx`, abas numéricas de ciclo como
+                        `'07'`, `'8'`, `'9'`, `'10'`) + colunas auxiliares `_*`.
+
+Privacidade (LGPD):
+- A tabela `fechamento` é 100% local (mesmo perímetro seguro do `.xlsx`).
+- TODAS as consultas analíticas expostas ao agente Gemini e aos gráficos leem
+  exclusivamente da view `vw_fechamento_enriquecido`, `equipes`, `servicos_valores`
+  e `vw_pendencias_cadastro`, que NUNCA expõem as 9 colunas pessoais de moradores.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import tempfile
+import threading
+import time
+import uuid
+from collections import Counter
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+from pathlib import Path
+from typing import Any, BinaryIO, Iterator
+
+import duckdb
+import pandas as pd
+from openpyxl import Workbook
+from python_calamine import CalamineWorkbook
+
+from config import (
+    META_CARRO_PADRAO,
+    META_MOTO_PADRAO,
+    MODO_CONTAGEM_LINHAS,
+    MODO_CONTAGEM_UNICA,
+    VEICULO_PADRAO,
+)
+from dados import (
+    COLUNAS_LGPD_PROIBIDAS,
+    DIMENSOES_GRAFICO_PERMITIDAS,
+    ROTULOS_STATUS_CANONICOS,
+    STATUS_CONCLUIDO_CHAVE,
+    _erro_ciclo_payload,
+    normalizar_chave_texto,
+    ordenar_ciclos,
+    padronizar_rotulo_status,
+    resolver_nome_ciclo,
+)
+
+RAIZ_PROJETO: Path = Path(__file__).resolve().parent
+BANCO_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_corte.duckdb"
+MIGRATION_001_PATH: Path = RAIZ_PROJETO / "migrations" / "001_schema_inicial.sql"
+
+TABELA_FECHAMENTO: str = "fechamento"
+TABELA_EQUIPES: str = "equipes"
+TABELA_SERVICOS: str = "servicos_valores"
+VIEW_ENRIQUECIDA: str = "vw_fechamento_enriquecido"
+VIEW_PENDENCIAS: str = "vw_pendencias_cadastro"
+TABELA_METADADOS: str = "_metadados_carga"
+
+# -----------------------------------------------------------------------------
+# Guardrails do Text-to-SQL Seguro (`consultar_sql_analitico_banco`)
+# -----------------------------------------------------------------------------
+OBJETOS_SQL_ANALITICO_PERMITIDOS: frozenset[str] = frozenset(
+    {
+        VIEW_ENRIQUECIDA,
+        TABELA_EQUIPES,
+        TABELA_SERVICOS,
+        VIEW_PENDENCIAS,
+    }
+)
+LIMITE_LINHAS_SQL_PADRAO: int = 100
+LIMITE_LINHAS_SQL_MAXIMO: int = 200
+TIMEOUT_SQL_ANALITICO_SEGUNDOS: float = 5.0
+TIMEOUT_SQL_ANALITICO_MAXIMO_SEGUNDOS: float = 15.0
+MAX_TAMANHO_SQL_CARACTERES: int = 8000
+
+PALAVRAS_SQL_PROIBIDAS: frozenset[str] = frozenset(
+    {
+        "insert",
+        "update",
+        "delete",
+        "drop",
+        "alter",
+        "create",
+        "truncate",
+        "merge",
+        "copy",
+        "attach",
+        "detach",
+        "pragma",
+        "call",
+        "exec",
+        "execute",
+        "load",
+        "install",
+        "export",
+        "import",
+        "vacuum",
+        "checkpoint",
+        "grant",
+        "revoke",
+        "set",
+        "reset",
+        "use",
+        "pivot",
+        "unpivot",
+        "summarize",
+        "describe",
+        "show",
+        "explain",
+    }
+)
+
+FUNCOES_SQL_PROIBIDAS: frozenset[str] = frozenset(
+    {
+        "read_text",
+        "read_blob",
+        "read_csv",
+        "read_csv_auto",
+        "read_parquet",
+        "read_json",
+        "read_json_auto",
+        "read_ndjson",
+        "read_ndjson_auto",
+        "read_xlsx",
+        "st_read",
+        "glob",
+        "query",
+        "query_table",
+        "getenv",
+        "current_setting",
+        "current_database",
+        "current_catalog",
+        "current_schema",
+        "current_schemas",
+        "version",
+        "txid_current",
+        "sqlite_scan",
+        "sqlite_attach",
+        "postgres_scan",
+        "mysql_scan",
+        "iceberg_scan",
+        "delta_scan",
+        "parquet_scan",
+        "parquet_metadata",
+        "parquet_schema",
+        "parquet_file_metadata",
+        "csv_scan",
+        "json_scan",
+        "sniff_csv",
+    }
+)
+
+PREFIXOS_FUNCAO_SQL_PROIBIDOS: tuple[str, ...] = (
+    "read_",
+    "write_",
+    "copy_",
+    "duckdb_",
+    "pragma_",
+    "pg_",
+    "sqlite_",
+    "http_",
+    "s3_",
+    "azure_",
+    "gcs_",
+    "load_",
+    "install_",
+    "extension_",
+)
+
+TIPOS_NO_CONSULTA_SQL_PERMITIDOS: frozenset[str] = frozenset(
+    {
+        "SELECT_NODE",
+        "SET_OPERATION_NODE",
+        "CTE_NODE",
+    }
+)
+
+
+class ErroSegurancaSQL(ValueError):
+    """Erro disparado quando uma consulta SQL viola regras de segurança ou LGPD."""
+
+# Exatamente as 46 colunas originais de `base_fechamento.xlsx` (na ordem da migration 001)
+COLUNAS_FECHAMENTO_ORIGINAIS: tuple[str, ...] = (
+    "id",
+    "data",
+    "status_atividade",
+    "nome_morador",
+    "endereco",
+    "bairro",
+    "cidade",
+    "inicio_fim",
+    "inicio_sla",
+    "fim_sla",
+    "duracao",
+    "tempo_deslocamento",
+    "descricao_solicitacao",
+    "tipo_atividade",
+    "ordem_servico",
+    "descricao_servico",
+    "matricula_unidade_comercial",
+    "hidrometro",
+    "motivo_nao_execucao",
+    "motivo_nao_execucao_padronizado",
+    "referencia",
+    "coordenada_x",
+    "coordenada_y",
+    "imovel_conectado_esgoto",
+    "imovel_possui_caixa_gordura",
+    "imovel_separacao_pluvial_sanitario",
+    "imovel_caixa_inspecao_til",
+    "cliente_possui_fossa_septica",
+    "cliente_possui_ete_privada",
+    "historico_movimentacao",
+    "parecer",
+    "equipe",
+    "solicitante",
+    "telemetria_servicos",
+    "telemetria_retirar_lacre",
+    "telemetria_problema_equipamento",
+    "telemetria_lacre_novo",
+    "telemetria_serie_antigo",
+    "telemetria_numero_equipamento_novo",
+    "id_geral",
+    "origem",
+    "ciclo",
+    "capex",
+    "opex",
+    "asd",
+    "valor_item",
+)
+
+# Mapeamento de variações de cabeçalho encontradas nas abas de `base_fechamento.xlsx`
+ALIASES_COLUNAS_FECHAMENTO: dict[str, str] = {
+    "motivo_nao_execucao (padronizado)": "motivo_nao_execucao_padronizado",
+    "motivo nao execucao (padronizado)": "motivo_nao_execucao_padronizado",
+    "valor item": "valor_item",
+    "valor iten": "valor_item",
+    "valor": "valor_item",
+    "odem_sevico": "ordem_servico",
+    "ordem de servico": "ordem_servico",
+    "status da atividade": "status_atividade",
+    "nome morador": "nome_morador",
+    "inicio - fim": "inicio_fim",
+    "inicio do sla": "inicio_sla",
+    "fim do sla": "fim_sla",
+    "tempo de deslocamento": "tempo_deslocamento",
+    "descricao solicitacao": "descricao_solicitacao",
+    "tipo de atividade": "tipo_atividade",
+    "descricao do servico": "descricao_servico",
+    "matricula unidade comercial": "matricula_unidade_comercial",
+    "motivo nao execucao": "motivo_nao_execucao",
+    "coordenada x": "coordenada_x",
+    "coordenada y": "coordenada_y",
+    "historico de movimentacao": "historico_movimentacao",
+    "arquivo de origem": "origem",
+}
+
+COLUNAS_FECHAMENTO_COMPLETAS: tuple[str, ...] = (
+    *COLUNAS_FECHAMENTO_ORIGINAIS,
+    "_data_atividade",
+    "_ciclo_norm",
+    "_status_norm",
+    "_codigo_equipe_norm",
+    "_descricao_servico_norm",
+    "_aba_origem",
+)
+
+
+# -----------------------------------------------------------------------------
+# Normalizadores determinísticos
+# -----------------------------------------------------------------------------
+def normalizar_codigo_equipe(valor: Any) -> str | None:
+    """Extrai apenas dígitos sem zeros à esquerda para casar `fechamento` com `equipes`.
+
+    Exemplos:
+    - "'-> SER078T" -> '78'
+    - "SER108T"     -> '108'
+    - 104.0         -> '104'
+    - "Cifra - Sul" -> None
+    """
+    if valor is None:
+        return None
+    if isinstance(valor, float) and pd.isna(valor):
+        return None
+    texto = str(valor).strip()
+    if not texto:
+        return None
+    if re.fullmatch(r"\d+\.0", texto):
+        texto = texto[:-2]
+    digitos = "".join(re.findall(r"\d+", texto))
+    if not digitos:
+        return None
+    return digitos.lstrip("0") or "0"
+
+
+def extrair_codigo_servico(descricao: Any) -> str | None:
+    """Extrai o código numérico inicial de `descricao_servico` (ex.: '513902 - ...' -> '513902')."""
+    if descricao is None:
+        return None
+    m = re.match(r"^\s*(\d{4,10})\b", str(descricao))
+    return m.group(1) if m else None
+
+
+def normalizar_veiculo(valor: Any, fallback: str = VEICULO_PADRAO) -> str:
+    """Normaliza o texto de veículo da coluna sem cabeçalho do Sheets para 'Moto' ou 'Carro'."""
+    if valor is None:
+        return fallback
+    chave = normalizar_chave_texto(valor)
+    if "carro" in chave:
+        return "Carro"
+    if "moto" in chave:
+        return "Moto"
+    return fallback
+
+
+def parsear_data_excel(valor: Any) -> date | None:
+    """Converte data em formatos DD/MM/AAAA, ISO YYYY-MM-DD, datetime ou serial Excel para date."""
+    if valor is None or valor == "":
+        return None
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    if isinstance(valor, (int, float)):
+        if pd.isna(valor):
+            return None
+        if 20000 <= float(valor) <= 80000:
+            return date(1899, 12, 30) + timedelta(days=int(float(valor)))
+        return None
+
+    texto = str(valor).strip()
+    if not texto:
+        return None
+
+    # Serial Excel como texto (ex.: '46275.0')
+    if re.fullmatch(r"\d{5}(?:\.0+)?", texto):
+        num = int(float(texto))
+        if 20000 <= num <= 80000:
+            return date(1899, 12, 30) + timedelta(days=num)
+
+    # ISO YYYY-MM-DD (opcionalmente seguido de hora HH:MM[:SS])
+    m_iso = re.fullmatch(
+        r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?)?",
+        texto,
+    )
+    if m_iso:
+        try:
+            return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        except ValueError:
+            return None
+
+    # Brasileiro DD/MM/YYYY ou DD/MM/YY (sem permitir barra adicional como '13/11-14/12')
+    m_br = re.fullmatch(
+        r"(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?",
+        texto,
+    )
+    if m_br:
+        dia, mes, ano = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3))
+        if ano < 100:
+            ano += 2000
+        try:
+            return date(ano, mes, dia)
+        except ValueError:
+            return None
+
+    return None
+
+
+def normalizar_ciclo_br(valor: Any) -> str | None:
+    """Padroniza qualquer formato de ciclo ('2026-07-10', '46275.0', '10/09/2026') para 'DD/MM/AAAA'."""
+    if valor is None or valor == "":
+        return None
+    dt = parsear_data_excel(valor)
+    if dt is not None:
+        return dt.strftime("%d/%m/%Y")
+    texto = str(valor).strip()
+    return texto if texto else None
+
+
+def parsear_decimal_br(valor: Any, *, casas: int = 2) -> float | None:
+    """Converte valor monetário (float, int ou texto BR 'R$ 26,00') em float com `casas` decimais."""
+    if valor is None or valor == "":
+        return None
+    if isinstance(valor, (int, float)):
+        if pd.isna(valor):
+            return None
+        num = float(valor)
+        return round(num, casas) if num >= 0 else None
+
+    texto = str(valor).strip()
+    if not texto or texto in {"-", "R$ -", "R$-"}:
+        return None
+    limpo = re.sub(r"[R$\s]", "", texto)
+    if not limpo or limpo == "-":
+        return None
+
+    # Trata formato BR '1.234,56' ou '26,00' vs formato US '26.00'
+    if "," in limpo and "." in limpo:
+        limpo = limpo.replace(".", "").replace(",", ".")
+    elif "," in limpo:
+        limpo = limpo.replace(",", ".")
+
+    try:
+        dec = Decimal(limpo)
+    except InvalidOperation:
+        return None
+    if dec < 0:
+        return None
+    quanta = Decimal("1." + ("0" * casas)) if casas > 0 else Decimal("1")
+    return float(dec.quantize(quanta))
+
+
+def _limpar_str(valor: Any) -> str | None:
+    if valor is None:
+        return None
+    if isinstance(valor, float):
+        if pd.isna(valor):
+            return None
+        # No Excel (.xlsx), todo número inteiro é armazenado como float (ex.: 367939.0).
+        # Converte inteiros exatos sem sufixo '.0', preservando decimais reais (ex.: -37.0948).
+        if valor.is_integer():
+            return str(int(valor))
+        return str(valor)
+    if isinstance(valor, bool):
+        return str(valor)
+    if isinstance(valor, int):
+        return str(valor)
+    if isinstance(valor, datetime):
+        return valor.strftime("%d/%m/%Y %H:%M:%S")
+    if isinstance(valor, date):
+        return valor.strftime("%d/%m/%Y")
+    texto = str(valor).strip()
+    if not texto:
+        return None
+    if re.fullmatch(r"-?\d+\.0", texto):
+        return texto[:-2]
+    return texto
+
+
+def _limpar_ordem_servico(valor: Any) -> str | None:
+    s = _limpar_str(valor)
+    if s is None:
+        return None
+    if re.fullmatch(r"\d+\.0", s):
+        return s[:-2]
+    return s
+
+
+def _identificador_sql_seguro(nome: str) -> str:
+    return '"' + nome.replace('"', '""') + '"'
+
+
+# -----------------------------------------------------------------------------
+# Conexão e Migration
+# -----------------------------------------------------------------------------
+@contextmanager
+def _usar_conexao(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    read_only: bool = True,
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Abre conexão curta com o DuckDB (evita file lock no Windows) ou reutiliza conexão aberta."""
+    if isinstance(fonte, duckdb.DuckDBPyConnection):
+        yield fonte
+        return
+
+    caminho = Path(fonte)
+    if read_only and not caminho.exists():
+        raise FileNotFoundError(f"Banco DuckDB não encontrado em: {caminho}")
+
+    con = duckdb.connect(str(caminho), read_only=read_only)
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _aplicar_migration_001(con: duckdb.DuckDBPyConnection) -> None:
+    """Executa o arquivo oficial `migrations/001_schema_inicial.sql` na conexão."""
+    sql = MIGRATION_001_PATH.read_text(encoding="utf-8")
+    con.execute(sql)
+
+
+def _abrir_workbook_calamine(fonte: str | Path | BinaryIO | BytesIO) -> CalamineWorkbook:
+    if isinstance(fonte, (str, Path)):
+        return CalamineWorkbook.from_path(str(fonte))
+    if hasattr(fonte, "seek"):
+        fonte.seek(0)
+    return CalamineWorkbook.from_filelike(fonte)
+
+
+# -----------------------------------------------------------------------------
+# Leitores das 3 Fontes (Equipes, Fechamento multi-aba e Serviços/Valores)
+# -----------------------------------------------------------------------------
+def ler_equipes_codigos_toa(
+    fonte: str | Path | BinaryIO | BytesIO,
+    aba: str = "Códigos TOA",
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Lê a tabela `equipes` exclusivamente da aba `'Códigos TOA'` de `Valores__Igua.xlsx`.
+
+    Regras aplicadas:
+    - Ignora linhas sem `CÓDIGO` numérico (ex.: linhas de FTE).
+    - Ignora coluna `META` e a 8ª coluna de data.
+    - Lê a 7ª coluna sem cabeçalho como `tipo_veiculo` ('Moto' ou 'Carro', padrão 'Moto').
+    """
+    wb = _abrir_workbook_calamine(fonte)
+    if aba not in wb.sheet_names:
+        # Fallback tolerante a acentos/caixa no nome da aba
+        mapa_abas = {normalizar_chave_texto(s): s for s in wb.sheet_names}
+        chave_alvo = normalizar_chave_texto(aba)
+        if chave_alvo in mapa_abas:
+            aba = mapa_abas[chave_alvo]
+        else:
+            raise ValueError(
+                f"Aba '{aba}' não encontrada no arquivo de equipes. "
+                f"Abas disponíveis: {', '.join(wb.sheet_names)}"
+            )
+
+    rows = wb.get_sheet_by_name(aba).to_python()
+    if len(rows) < 2:
+        raise ValueError(f"Aba '{aba}' está vazia ou sem dados.")
+
+    header = [normalizar_chave_texto(c) for c in rows[0]]
+    idx_cod = header.index("codigo") if "codigo" in header else 0
+    idx_colab = header.index("colaborador") if "colaborador" in header else 1
+    idx_func = header.index("funcao") if "funcao" in header else 2
+    idx_contr = header.index("contrato") if "contrato" in header else 3
+    idx_cid = header.index("cidade") if "cidade" in header else 4
+    # 7ª coluna (índice 6) é a coluna sem cabeçalho que informa MOTO/CARRO
+    idx_veic = 6
+
+    por_codigo: dict[str, dict[str, Any]] = {}
+    ignoradas_sem_codigo = 0
+    duplicadas_substituidas = 0
+
+    for r in rows[1:]:
+        if not r or not any(x not in (None, "") for x in r):
+            continue
+        cod_raw = r[idx_cod] if idx_cod < len(r) else None
+        cod_norm = normalizar_codigo_equipe(cod_raw)
+        if cod_norm is None:
+            ignoradas_sem_codigo += 1
+            continue
+
+        colab = _limpar_str(r[idx_colab] if idx_colab < len(r) else None)
+        if not colab:
+            ignoradas_sem_codigo += 1
+            continue
+
+        cod_orig = _limpar_ordem_servico(cod_raw) or cod_norm
+        funcao = _limpar_str(r[idx_func] if idx_func < len(r) else None)
+        contrato = _limpar_str(r[idx_contr] if idx_contr < len(r) else None)
+        cidade = _limpar_str(r[idx_cid] if idx_cid < len(r) else None)
+        veic_raw = r[idx_veic] if idx_veic < len(r) else None
+        tipo_veiculo = normalizar_veiculo(veic_raw, fallback=VEICULO_PADRAO)
+
+        if cod_norm in por_codigo:
+            duplicadas_substituidas += 1
+
+        por_codigo[cod_norm] = {
+            "codigo_equipe_norm": cod_norm,
+            "codigo_equipe_original": cod_orig,
+            "colaborador": colab,
+            "funcao": funcao,
+            "contrato": contrato,
+            "cidade": cidade,
+            "tipo_veiculo": tipo_veiculo,
+        }
+
+    df_equipes = pd.DataFrame(list(por_codigo.values()))
+    if df_equipes.empty:
+        df_equipes = pd.DataFrame(
+            columns=[
+                "codigo_equipe_norm",
+                "codigo_equipe_original",
+                "colaborador",
+                "funcao",
+                "contrato",
+                "cidade",
+                "tipo_veiculo",
+            ]
+        )
+
+    stats = {
+        "total_equipes_validas": int(len(df_equipes)),
+        "ignoradas_sem_codigo": ignoradas_sem_codigo,
+        "duplicadas_substituidas": duplicadas_substituidas,
+    }
+    return df_equipes, stats
+
+
+def detectar_abas_ciclo(nomes_abas: list[str]) -> list[str]:
+    """Seleciona abas numéricas de ciclo (ex.: '07', '8', '9', '10', '11') em ordem numérica."""
+    numericas = [s for s in nomes_abas if re.fullmatch(r"\d{1,2}", str(s).strip())]
+    if numericas:
+        return sorted(numericas, key=lambda s: int(str(s).strip()))
+    # Se o arquivo tiver apenas 1 aba (ex.: carga incremental de um ciclo isolado), usa ela
+    return [nomes_abas[0]] if nomes_abas else []
+
+
+def _mapear_cabecalho_fechamento(header_raw: list[Any]) -> dict[int, str]:
+    """Mapeia índices de coluna da aba para os nomes canônicos das 46 colunas de `fechamento`."""
+    permitidas = set(COLUNAS_FECHAMENTO_ORIGINAIS)
+    mapeamento: dict[int, str] = {}
+    usados: set[str] = set()
+
+    for idx, col_raw in enumerate(header_raw):
+        texto_raw = str(col_raw).strip().lower() if col_raw is not None else ""
+        if not texto_raw:
+            continue
+        chave_sem_acento = normalizar_chave_texto(col_raw)
+
+        destino: str | None = None
+        if texto_raw in permitidas:
+            destino = texto_raw
+        elif texto_raw in ALIASES_COLUNAS_FECHAMENTO:
+            destino = ALIASES_COLUNAS_FECHAMENTO[texto_raw]
+        elif chave_sem_acento in ALIASES_COLUNAS_FECHAMENTO:
+            destino = ALIASES_COLUNAS_FECHAMENTO[chave_sem_acento]
+        elif chave_sem_acento.replace(" ", "_") in permitidas:
+            destino = chave_sem_acento.replace(" ", "_")
+
+        if destino and destino not in usados:
+            mapeamento[idx] = destino
+            usados.add(destino)
+
+    return mapeamento
+
+
+def ler_abas_fechamento(
+    fonte: str | Path | BinaryIO | BytesIO,
+    *,
+    abas: list[str] | None = None,
+    nome_arquivo: str | None = None,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Lê e empilha as abas de ciclo de `base_fechamento.xlsx` (ou um `.csv` de ciclo único)."""
+    eh_csv = False
+    if nome_arquivo and Path(nome_arquivo).suffix.lower() in {".csv", ".txt"}:
+        eh_csv = True
+    elif isinstance(fonte, (str, Path)) and Path(fonte).suffix.lower() in {".csv", ".txt"}:
+        eh_csv = True
+
+    if eh_csv:
+        if isinstance(fonte, (str, Path)):
+            with open(fonte, "rb") as f:
+                amostra = f.read(4096).decode("utf-8", errors="ignore")
+        else:
+            pos = fonte.tell() if hasattr(fonte, "tell") else None
+            raw = fonte.read(4096)
+            amostra = raw.decode("utf-8", errors="ignore") if isinstance(raw, bytes) else str(raw)
+            if pos is not None and hasattr(fonte, "seek"):
+                fonte.seek(pos)
+        sep = ";" if amostra.splitlines()[0].count(";") > amostra.splitlines()[0].count(",") else ","
+        df_csv = pd.read_csv(fonte, sep=sep, dtype=str, low_memory=False)
+        rows_csv = [df_csv.columns.tolist(), *df_csv.values.tolist()]
+        dfs_abas = [_processar_linhas_aba_fechamento(rows_csv, aba_nome="csv")]
+        return pd.concat(dfs_abas, ignore_index=True), ["csv"]
+
+    wb = _abrir_workbook_calamine(fonte)
+    abas_alvo = list(abas) if abas else detectar_abas_ciclo(wb.sheet_names)
+    if not abas_alvo:
+        raise ValueError("Nenhuma aba encontrada na planilha de fechamento.")
+
+    dfs_abas: list[pd.DataFrame] = []
+    abas_lidas: list[str] = []
+
+    for aba in abas_alvo:
+        if aba not in wb.sheet_names:
+            raise ValueError(
+                f"Aba '{aba}' não encontrada na planilha. Abas disponíveis: {', '.join(wb.sheet_names)}"
+            )
+        rows = wb.get_sheet_by_name(aba).to_python()
+        if len(rows) < 2:
+            continue
+        df_aba = _processar_linhas_aba_fechamento(rows, aba_nome=aba)
+        if not df_aba.empty:
+            dfs_abas.append(df_aba)
+            abas_lidas.append(aba)
+
+    if not dfs_abas:
+        raise ValueError("Nenhum registro válido encontrado nas abas selecionadas.")
+
+    return pd.concat(dfs_abas, ignore_index=True), abas_lidas
+
+
+def _processar_linhas_aba_fechamento(rows: list[list[Any]], aba_nome: str) -> pd.DataFrame:
+    """Converte as linhas cruas de uma aba para o DataFrame padronizado de `fechamento`."""
+    mapa_cols = _mapear_cabecalho_fechamento(rows[0])
+    obrigatorias = {"equipe", "ciclo", "status_atividade", "ordem_servico"}
+    encontradas = set(mapa_cols.values())
+    faltantes = sorted(obrigatorias - encontradas)
+    if faltantes:
+        raise ValueError(
+            f"Aba '{aba_nome}' inválida: colunas obrigatórias ausentes: {', '.join(faltantes)}"
+        )
+
+    # Prepara vetores coluna a coluna para alta performance em 100k+ linhas
+    colunas_dados: dict[str, list[Any]] = {col: [] for col in COLUNAS_FECHAMENTO_ORIGINAIS}
+    idx_por_col = {col: idx for idx, col in mapa_cols.items()}
+    # Opção A: quando a planilha já possui a coluna Valor Item (ciclo fechado),
+    # células em branco representam R$ 0,00 (não cobrável/glosado); quando a coluna
+    # NÃO existe no arquivo (ciclo futuro), fica None para a view puxar da tabela de preços.
+    tem_coluna_valor = "valor_item" in idx_por_col
+
+    for r in rows[1:]:
+        if not r or not any(x not in (None, "") for x in r):
+            continue
+        r_len = len(r)
+        for col in COLUNAS_FECHAMENTO_ORIGINAIS:
+            idx = idx_por_col.get(col)
+            val = r[idx] if (idx is not None and idx < r_len) else None
+            if col == "valor_item":
+                if not tem_coluna_valor:
+                    colunas_dados[col].append(None)
+                else:
+                    parsed = parsear_decimal_br(val, casas=4)
+                    colunas_dados[col].append(0.0 if parsed is None else parsed)
+            elif col == "ordem_servico":
+                colunas_dados[col].append(_limpar_ordem_servico(val))
+            elif col == "ciclo":
+                colunas_dados[col].append(normalizar_ciclo_br(val))
+            else:
+                colunas_dados[col].append(_limpar_str(val))
+
+    df = pd.DataFrame(colunas_dados)
+    if df.empty:
+        return df
+
+    # Preenche células de `ciclo` em branco com o ciclo predominante da mesma aba
+    # (salva as 131 linhas reais de julho/2026 da aba '07' que vieram sem ciclo preenchido)
+    ciclos_validos = df["ciclo"].dropna()
+    if len(ciclos_validos) > 0:
+        ciclo_predominante = str(ciclos_validos.mode().iloc[0])
+        df["ciclo"] = df["ciclo"].fillna(ciclo_predominante)
+    else:
+        df["ciclo"] = f"aba_{aba_nome}"
+
+    # Colunas técnicas auxiliares calculadas sobre valores únicos (ultrarrápido!)
+    unicos_data = df["data"].dropna().unique()
+    mapa_data = {v: parsear_data_excel(v) for v in unicos_data}
+    df["_data_atividade"] = df["data"].map(mapa_data)
+
+    unicos_ciclo = df["ciclo"].dropna().unique()
+    mapa_ciclo = {v: normalizar_chave_texto(v) for v in unicos_ciclo}
+    df["_ciclo_norm"] = df["ciclo"].map(mapa_ciclo).fillna("")
+
+    unicos_status = df["status_atividade"].dropna().unique()
+    mapa_status = {v: normalizar_chave_texto(v) for v in unicos_status}
+    df["_status_norm"] = df["status_atividade"].map(mapa_status).fillna("")
+    mapa_status_canon = {v: padronizar_rotulo_status(v) for v in unicos_status}
+    df["status_atividade"] = df["status_atividade"].map(mapa_status_canon)
+
+    unicos_eq = df["equipe"].dropna().unique()
+    mapa_eq = {v: normalizar_codigo_equipe(v) for v in unicos_eq}
+    df["_codigo_equipe_norm"] = df["equipe"].map(mapa_eq)
+
+    unicos_sv = df["descricao_servico"].dropna().unique()
+    mapa_sv = {v: normalizar_chave_texto(v) for v in unicos_sv}
+    df["_descricao_servico_norm"] = df["descricao_servico"].map(mapa_sv)
+
+    df["_aba_origem"] = str(aba_nome)
+    return df[list(COLUNAS_FECHAMENTO_COMPLETAS)]
+
+
+def extrair_servicos_valores_do_fechamento(df_fechamento: pd.DataFrame) -> pd.DataFrame:
+    """Extrai a dimensão `servicos_valores` sem duplicidades direto da base de fechamento.
+
+    Para cada `descricao_servico_norm`:
+    - Usa o valor unitário predominante (moda) do ciclo mais recente com preço preenchido,
+      separando `valor_concluido` e `valor_nao_concluido` (ex.: R$ 13,37 em improdutiva).
+    - Marca `possui_valor_variavel = True` se houver múltiplos valores distintos em concluídas.
+    """
+    valido = df_fechamento.loc[
+        df_fechamento["_descricao_servico_norm"].notna()
+        & (df_fechamento["_descricao_servico_norm"] != "")
+    ]
+    if valido.empty:
+        return pd.DataFrame(
+            columns=[
+                "descricao_servico_norm",
+                "codigo_servico",
+                "descricao_servico",
+                "tipo_atividade_ref",
+                "valor_concluido",
+                "valor_nao_concluido",
+                "possui_valor_variavel",
+                "ativo",
+            ]
+        )
+
+    ciclos_ordenados = ordenar_ciclos(valido["ciclo"].dropna().unique().tolist())
+    rank_ciclo = {c: i for i, c in enumerate(ciclos_ordenados)}
+
+    # Agrega em passagem limpa por serviço
+    registros: list[dict[str, Any]] = []
+    for sv_norm, grupo in valido.groupby("_descricao_servico_norm", sort=True):
+        desc_canonica = str(grupo["descricao_servico"].dropna().mode().iloc[0])
+        cod_sv = extrair_codigo_servico(desc_canonica)
+
+        tipos = grupo["tipo_atividade"].dropna()
+        tipo_ref = str(tipos.mode().iloc[0]) if len(tipos) > 0 else None
+
+        def _valor_vigente(status_alvo: str) -> tuple[float | None, bool]:
+            sub = grupo.loc[
+                (grupo["_status_norm"] == status_alvo) & grupo["valor_item"].notna()
+            ]
+            if sub.empty:
+                return None, False
+            # Prioriza valores > 0 para que células vazias convertidas em 0.0 (Opção A)
+            # não sobrescrevam o preço real do serviço na tabela `servicos_valores`.
+            sub_pos = sub.loc[sub["valor_item"] > 0]
+            base_calc = sub_pos if not sub_pos.empty else sub
+
+            ciclos_sub = base_calc["ciclo"].map(lambda c: rank_ciclo.get(c, -1))
+            max_rank = int(ciclos_sub.max())
+            sub_recente = base_calc.loc[ciclos_sub == max_rank]
+            valores_recentes = [round(float(v), 2) for v in sub_recente["valor_item"].tolist()]
+            contagem = Counter(valores_recentes)
+            valor_predominante = contagem.most_common(1)[0][0]
+            todos_valores_distintos = {round(float(v), 2) for v in base_calc["valor_item"].tolist()}
+            return valor_predominante, len(todos_valores_distintos) > 1
+
+        val_conc, var_conc = _valor_vigente("concluido")
+        val_nao_conc, _ = _valor_vigente("nao concluido")
+
+        registros.append(
+            {
+                "descricao_servico_norm": str(sv_norm),
+                "codigo_servico": cod_sv,
+                "descricao_servico": desc_canonica,
+                "tipo_atividade_ref": tipo_ref,
+                "valor_concluido": val_conc,
+                "valor_nao_concluido": val_nao_conc,
+                "possui_valor_variavel": bool(var_conc),
+                "ativo": True,
+            }
+        )
+
+    return pd.DataFrame(registros)
+
+
+# -----------------------------------------------------------------------------
+# Persistência Atômica (Reconstrução Completa e Cargas Incrementais)
+# -----------------------------------------------------------------------------
+def _inserir_fechamento(con: duckdb.DuckDBPyConnection, df_fech: pd.DataFrame) -> None:
+    cols_sql = ", ".join(_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS)
+    con.register("_tmp_fechamento", df_fech[list(COLUNAS_FECHAMENTO_COMPLETAS)])
+    con.execute(f"INSERT INTO {TABELA_FECHAMENTO} ({cols_sql}) SELECT {cols_sql} FROM _tmp_fechamento")
+    con.unregister("_tmp_fechamento")
+
+
+def _inserir_equipes(con: duckdb.DuckDBPyConnection, df_eq: pd.DataFrame) -> None:
+    if df_eq.empty:
+        return
+    cols = [
+        "codigo_equipe_norm",
+        "codigo_equipe_original",
+        "colaborador",
+        "funcao",
+        "contrato",
+        "cidade",
+        "tipo_veiculo",
+    ]
+    cols_sql = ", ".join(cols)
+    con.register("_tmp_equipes", df_eq[cols])
+    con.execute(f"INSERT INTO {TABELA_EQUIPES} ({cols_sql}) SELECT {cols_sql} FROM _tmp_equipes")
+    con.unregister("_tmp_equipes")
+
+
+def _inserir_servicos(
+    con: duckdb.DuckDBPyConnection,
+    df_sv: pd.DataFrame,
+    *,
+    ignorar_existentes: bool = False,
+) -> None:
+    if df_sv.empty:
+        return
+    cols = [
+        "descricao_servico_norm",
+        "codigo_servico",
+        "descricao_servico",
+        "tipo_atividade_ref",
+        "valor_concluido",
+        "valor_nao_concluido",
+        "possui_valor_variavel",
+        "ativo",
+    ]
+    cols_sql = ", ".join(cols)
+    verbo = "INSERT OR IGNORE INTO" if ignorar_existentes else "INSERT INTO"
+    con.register("_tmp_servicos", df_sv[cols])
+    con.execute(f"{verbo} {TABELA_SERVICOS} ({cols_sql}) SELECT {cols_sql} FROM _tmp_servicos")
+    con.unregister("_tmp_servicos")
+
+
+def _registrar_carga(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    tabela_destino: str,
+    arquivo_origem: str,
+    aba_origem: str | None,
+    ciclo_referencia: str | None,
+    total_linhas: int,
+    duracao_segundos: float,
+) -> None:
+    con.execute(
+        f"""
+        INSERT INTO {TABELA_METADADOS}
+            (id_carga, tabela_destino, arquivo_origem, aba_origem, ciclo_referencia, total_linhas, duracao_segundos)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            str(uuid.uuid4())[:12],
+            tabela_destino,
+            arquivo_origem,
+            aba_origem,
+            ciclo_referencia,
+            int(total_linhas),
+            round(float(duracao_segundos), 2),
+        ],
+    )
+
+
+def reconstruir_banco_completo(
+    fonte_fechamento: str | Path | BinaryIO | BytesIO,
+    *,
+    fonte_equipes: str | Path | BinaryIO | BytesIO | None = None,
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+    abas_fechamento: list[str] | None = None,
+    aba_equipes: str = "Códigos TOA",
+    nome_arquivo_fechamento: str | None = None,
+    nome_arquivo_equipes: str | None = None,
+) -> dict[str, Any]:
+    """Derruba/recria o banco DuckDB do zero usando `001_schema_inicial.sql` com as 3 tabelas."""
+    inicio_total = time.perf_counter()
+
+    # 1. Lê fechamento (abas 07, 8, 9, 10 ou especificadas)
+    t0 = time.perf_counter()
+    origem_fech_nome = (
+        nome_arquivo_fechamento
+        or (Path(fonte_fechamento).name if isinstance(fonte_fechamento, (str, Path)) else "upload_fechamento")
+    )
+    df_fechamento, abas_lidas = ler_abas_fechamento(
+        fonte_fechamento,
+        abas=abas_fechamento,
+        nome_arquivo=origem_fech_nome,
+    )
+    dur_fech = time.perf_counter() - t0
+
+    # 2. Extrai `servicos_valores` sem duplicidades direto do fechamento
+    t1 = time.perf_counter()
+    df_servicos = extrair_servicos_valores_do_fechamento(df_fechamento)
+    dur_sv = time.perf_counter() - t1
+
+    # 3. Lê `equipes` da aba 'Códigos TOA' (se fornecida)
+    df_equipes = pd.DataFrame()
+    stats_equipes = {"total_equipes_validas": 0, "ignoradas_sem_codigo": 0, "duplicadas_substituidas": 0}
+    dur_eq = 0.0
+    origem_eq_nome = None
+    if fonte_equipes is not None:
+        t2 = time.perf_counter()
+        origem_eq_nome = (
+            nome_arquivo_equipes
+            or (Path(fonte_equipes).name if isinstance(fonte_equipes, (str, Path)) else "upload_equipes")
+        )
+        df_equipes, stats_equipes = ler_equipes_codigos_toa(fonte_equipes, aba=aba_equipes)
+        dur_eq = time.perf_counter() - t2
+
+    # 4. Grava atomicamente em arquivo temporário e troca com os.replace
+    destino = Path(caminho_banco).resolve()
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_str = tempfile.mkstemp(dir=destino.parent, prefix=".tmp_duck_", suffix=".duckdb")
+    os.close(fd)
+    os.unlink(tmp_str)
+    tmp_path = Path(tmp_str)
+    tmp_wal = Path(f"{tmp_str}.wal")
+    destino_wal = Path(f"{destino}.wal")
+
+    try:
+        con = duckdb.connect(str(tmp_path), read_only=False)
+        try:
+            _aplicar_migration_001(con)
+            _inserir_equipes(con, df_equipes)
+            _inserir_servicos(con, df_servicos)
+            _inserir_fechamento(con, df_fechamento)
+
+            _registrar_carga(
+                con,
+                tabela_destino=TABELA_FECHAMENTO,
+                arquivo_origem=origem_fech_nome,
+                aba_origem=", ".join(abas_lidas),
+                ciclo_referencia=None,
+                total_linhas=len(df_fechamento),
+                duracao_segundos=dur_fech,
+            )
+            _registrar_carga(
+                con,
+                tabela_destino=TABELA_SERVICOS,
+                arquivo_origem=origem_fech_nome,
+                aba_origem=", ".join(abas_lidas),
+                ciclo_referencia=None,
+                total_linhas=len(df_servicos),
+                duracao_segundos=dur_sv,
+            )
+            if origem_eq_nome is not None:
+                _registrar_carga(
+                    con,
+                    tabela_destino=TABELA_EQUIPES,
+                    arquivo_origem=origem_eq_nome,
+                    aba_origem=aba_equipes,
+                    ciclo_referencia=None,
+                    total_linhas=len(df_equipes),
+                    duracao_segundos=dur_eq,
+                )
+
+            con.execute("CHECKPOINT")
+            resumo = resumo_banco(con)
+        finally:
+            con.close()
+
+        if tmp_wal.exists():
+            tmp_wal.unlink()
+        if destino_wal.exists():
+            destino_wal.unlink()
+        os.replace(tmp_path, destino)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        if tmp_wal.exists():
+            tmp_wal.unlink()
+        raise
+
+    tamanho_mb = round(destino.stat().st_size / (1024 * 1024), 2)
+    return {
+        "caminho_banco": str(destino),
+        "abas_fechamento": abas_lidas,
+        "total_linhas_fechamento": int(len(df_fechamento)),
+        "total_equipes_cadastradas": int(len(df_equipes)),
+        "stats_equipes": stats_equipes,
+        "total_servicos_valores": int(len(df_servicos)),
+        "tamanho_banco_mb": tamanho_mb,
+        "duracao_segundos": round(time.perf_counter() - inicio_total, 2),
+        "resumo": resumo,
+    }
+
+
+def adicionar_ou_atualizar_ciclo_fechamento(
+    fonte_ciclo: str | Path | BinaryIO | BytesIO,
+    *,
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+    abas: list[str] | None = None,
+    nome_arquivo: str | None = None,
+) -> dict[str, Any]:
+    """Adiciona (ou substitui) um ou mais ciclos no banco DuckDB preservando o restante do histórico.
+
+    Os novos registros já passam automaticamente a cruzar com `equipes` e `servicos_valores`.
+    Se o novo ciclo trouxer serviços inéditos, eles são inseridos em `servicos_valores`
+    sem sobrescrever os preços já cadastrados.
+    """
+    inicio = time.perf_counter()
+    origem_nome = (
+        nome_arquivo
+        or (Path(fonte_ciclo).name if isinstance(fonte_ciclo, (str, Path)) else "upload_ciclo")
+    )
+    df_novo, abas_lidas = ler_abas_fechamento(
+        fonte_ciclo,
+        abas=abas,
+        nome_arquivo=origem_nome,
+    )
+    ciclos_novos = ordenar_ciclos(df_novo["ciclo"].dropna().unique().tolist())
+    chaves_ciclos = [normalizar_chave_texto(c) for c in ciclos_novos]
+    df_sv_novos = extrair_servicos_valores_do_fechamento(df_novo)
+
+    with _usar_conexao(caminho_banco, read_only=False) as con:
+        con.execute("BEGIN TRANSACTION")
+        try:
+            for ch in chaves_ciclos:
+                con.execute(f"DELETE FROM {TABELA_FECHAMENTO} WHERE _ciclo_norm = ?", [ch])
+            _inserir_fechamento(con, df_novo)
+            _inserir_servicos(con, df_sv_novos, ignorar_existentes=True)
+            _registrar_carga(
+                con,
+                tabela_destino=TABELA_FECHAMENTO,
+                arquivo_origem=origem_nome,
+                aba_origem=", ".join(abas_lidas),
+                ciclo_referencia=", ".join(ciclos_novos),
+                total_linhas=len(df_novo),
+                duracao_segundos=time.perf_counter() - inicio,
+            )
+            con.execute("COMMIT")
+            con.execute("CHECKPOINT")
+            resumo = resumo_banco(con)
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+    return {
+        "ciclos_carregados": ciclos_novos,
+        "abas_lidas": abas_lidas,
+        "linhas_inseridas": int(len(df_novo)),
+        "duracao_segundos": round(time.perf_counter() - inicio, 2),
+        "resumo": resumo,
+    }
+
+
+def atualizar_equipes_banco(
+    fonte_equipes: str | Path | BinaryIO | BytesIO,
+    *,
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+    aba: str = "Códigos TOA",
+    nome_arquivo: str | None = None,
+) -> dict[str, Any]:
+    """Substitui a tabela `equipes` a partir de uma nova exportação da aba `'Códigos TOA'`."""
+    inicio = time.perf_counter()
+    origem_nome = (
+        nome_arquivo
+        or (Path(fonte_equipes).name if isinstance(fonte_equipes, (str, Path)) else "upload_equipes")
+    )
+    df_eq, stats = ler_equipes_codigos_toa(fonte_equipes, aba=aba)
+
+    with _usar_conexao(caminho_banco, read_only=False) as con:
+        con.execute("BEGIN TRANSACTION")
+        try:
+            con.execute(f"DELETE FROM {TABELA_EQUIPES}")
+            _inserir_equipes(con, df_eq)
+            _registrar_carga(
+                con,
+                tabela_destino=TABELA_EQUIPES,
+                arquivo_origem=origem_nome,
+                aba_origem=aba,
+                ciclo_referencia=None,
+                total_linhas=len(df_eq),
+                duracao_segundos=time.perf_counter() - inicio,
+            )
+            con.execute("COMMIT")
+            con.execute("CHECKPOINT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+    return {
+        "total_equipes": int(len(df_eq)),
+        "stats": stats,
+        "duracao_segundos": round(time.perf_counter() - inicio, 2),
+    }
+
+
+def atualizar_valores_servicos_banco(
+    registros: list[dict[str, Any]],
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+) -> int:
+    """Atualiza `valor_concluido` e `valor_nao_concluido` editados na interface."""
+    atualizados = 0
+    with _usar_conexao(caminho_banco, read_only=False) as con:
+        con.execute("BEGIN TRANSACTION")
+        try:
+            for item in registros:
+                chave = normalizar_chave_texto(
+                    item.get("descricao_servico_norm") or item.get("descricao_servico")
+                )
+                if not chave:
+                    continue
+                v_conc = parsear_decimal_br(item.get("valor_concluido"))
+                v_nao = parsear_decimal_br(item.get("valor_nao_concluido"))
+                con.execute(
+                    f"""
+                    UPDATE {TABELA_SERVICOS}
+                    SET valor_concluido = ?,
+                        valor_nao_concluido = ?,
+                        atualizado_em = CURRENT_TIMESTAMP
+                    WHERE descricao_servico_norm = ?
+                    """,
+                    [v_conc, v_nao, chave],
+                )
+                atualizados += 1
+            con.execute("COMMIT")
+            con.execute("CHECKPOINT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+    return atualizados
+
+
+# -----------------------------------------------------------------------------
+# Inspeção de Saúde e Metadados do Banco
+# -----------------------------------------------------------------------------
+def banco_existe_e_valido(caminho_banco: Path | str = BANCO_PADRAO_PATH) -> bool:
+    """Verifica se o banco DuckDB existe e possui o schema de 3 tabelas + view enriquecida."""
+    destino = Path(caminho_banco)
+    if not destino.exists() or not destino.is_file():
+        return False
+    try:
+        with _usar_conexao(destino, read_only=True) as con:
+            tabelas = {
+                str(r[0])
+                for r in con.execute(
+                    "SELECT table_name FROM information_schema.tables"
+                ).fetchall()
+            }
+            return {TABELA_FECHAMENTO, TABELA_EQUIPES, TABELA_SERVICOS, VIEW_ENRIQUECIDA}.issubset(
+                tabelas
+            )
+    except Exception:
+        return False
+
+
+def obter_metadados_banco(caminho_banco: Path | str = BANCO_PADRAO_PATH) -> dict[str, Any] | None:
+    """Retorna metadados consolidados das 3 tabelas e das últimas cargas."""
+    destino = Path(caminho_banco)
+    if not banco_existe_e_valido(destino):
+        return None
+    try:
+        with _usar_conexao(destino, read_only=True) as con:
+            tot_fech = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_FECHAMENTO}").fetchone()[0])
+            tot_eq = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_EQUIPES}").fetchone()[0])
+            tot_sv = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_SERVICOS}").fetchone()[0])
+
+            cargas_rows = con.execute(
+                f"""
+                SELECT tabela_destino, arquivo_origem, aba_origem, ciclo_referencia, total_linhas, importado_em
+                FROM {TABELA_METADADOS}
+                ORDER BY importado_em DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+            ultima_fech = next((r for r in cargas_rows if r[0] == TABELA_FECHAMENTO), None)
+            ultima_eq = next((r for r in cargas_rows if r[0] == TABELA_EQUIPES), None)
+
+            return {
+                "caminho_banco": str(destino.resolve()),
+                "tamanho_banco_mb": round(destino.stat().st_size / (1024 * 1024), 2),
+                "total_linhas": tot_fech,
+                "total_equipes_cadastro": tot_eq,
+                "total_servicos_valores": tot_sv,
+                "arquivo_origem": str(ultima_fech[1]) if ultima_fech else "desconhecido",
+                "abas_fechamento": str(ultima_fech[2]) if ultima_fech and ultima_fech[2] else "",
+                "importado_em": str(ultima_fech[5])[:19] if ultima_fech else "",
+                "arquivo_equipes": str(ultima_eq[1]) if ultima_eq else None,
+            }
+    except Exception:
+        return None
+
+
+def listar_equipes_banco(fonte: Path | str | duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    """Lista todas as equipes cadastradas na tabela `equipes`."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(
+            f"""
+            SELECT codigo_equipe_norm, codigo_equipe_original, colaborador, funcao, contrato, cidade, tipo_veiculo
+            FROM {TABELA_EQUIPES}
+            ORDER BY CAST(codigo_equipe_norm AS BIGINT), colaborador
+            """
+        ).fetchall()
+    return [
+        {
+            "codigo_equipe_norm": str(r[0]),
+            "codigo_equipe_original": str(r[1]),
+            "colaborador": str(r[2]),
+            "funcao": str(r[3]) if r[3] is not None else "",
+            "contrato": str(r[4]) if r[4] is not None else "",
+            "cidade": str(r[5]) if r[5] is not None else "",
+            "tipo_veiculo": str(r[6]),
+        }
+        for r in rows
+    ]
+
+
+def listar_servicos_valores_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+) -> list[dict[str, Any]]:
+    """Lista a tabela `servicos_valores` (sem duplicidades) ordenada por código/descrição."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(
+            f"""
+            SELECT descricao_servico_norm, codigo_servico, descricao_servico, tipo_atividade_ref,
+                   valor_concluido, valor_nao_concluido, possui_valor_variavel
+            FROM {TABELA_SERVICOS}
+            ORDER BY descricao_servico
+            """
+        ).fetchall()
+    return [
+        {
+            "descricao_servico_norm": str(r[0]),
+            "codigo_servico": str(r[1]) if r[1] is not None else "",
+            "descricao_servico": str(r[2]),
+            "tipo_atividade_ref": str(r[3]) if r[3] is not None else "",
+            "valor_concluido": float(r[4]) if r[4] is not None else None,
+            "valor_nao_concluido": float(r[5]) if r[5] is not None else None,
+            "possui_valor_variavel": bool(r[6]),
+        }
+        for r in rows
+    ]
+
+
+def consultar_pendencias_cadastro_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+) -> dict[str, Any]:
+    """Lê `vw_pendencias_cadastro` apontando códigos sem cadastro em `equipes` e serviços sem preço."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(
+            f"""
+            SELECT tipo_pendencia, chave_norm, descricao_referencia, total_registros, registros_concluidos
+            FROM {VIEW_PENDENCIAS}
+            ORDER BY tipo_pendencia, registros_concluidos DESC, total_registros DESC
+            """
+        ).fetchall()
+
+    equipes_sem_cad = []
+    servicos_sem_val = []
+    for r in rows:
+        item = {
+            "chave_norm": str(r[1]),
+            "referencia": str(r[2]) if r[2] is not None else "",
+            "total_registros": int(r[3]),
+            "registros_concluidos": int(r[4]),
+        }
+        if r[0] == "equipe_sem_cadastro":
+            equipes_sem_cad.append(item)
+        else:
+            servicos_sem_val.append(item)
+
+    return {
+        "total_equipes_sem_cadastro": len(equipes_sem_cad),
+        "total_servicos_sem_valor": len(servicos_sem_val),
+        "equipes_sem_cadastro": equipes_sem_cad[:30],
+        "servicos_sem_valor": servicos_sem_val[:30],
+    }
+
+
+# -----------------------------------------------------------------------------
+# Consultas Analíticas Determinísticas (Lendo SEMPRE de `vw_fechamento_enriquecido`)
+# -----------------------------------------------------------------------------
+def _resolver_ciclo_sql(
+    con: duckdb.DuckDBPyConnection,
+    ciclo: str,
+) -> tuple[str | None, str, dict[str, Any]]:
+    ciclos_raw = [
+        str(r[0])
+        for r in con.execute(
+            f"SELECT DISTINCT ciclo FROM {VIEW_ENRIQUECIDA} WHERE ciclo IS NOT NULL"
+        ).fetchall()
+    ]
+    ciclos_ordenados = ordenar_ciclos(ciclos_raw)
+    resolucao = resolver_nome_ciclo(ciclo, ciclos_ordenados)
+    if not resolucao["encontrado"] or not resolucao["ciclo"]:
+        return None, "", resolucao
+
+    nome_canonico = str(resolucao["ciclo"])
+    return nome_canonico, normalizar_chave_texto(nome_canonico), resolucao
+
+
+def listar_ciclos_banco(fonte: Path | str | duckdb.DuckDBPyConnection) -> dict[str, Any]:
+    """Lista todos os ciclos distintos presentes no banco em ordem cronológica."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        ciclos = ordenar_ciclos(
+            [
+                str(r[0])
+                for r in con.execute(
+                    f"SELECT DISTINCT ciclo FROM {VIEW_ENRIQUECIDA} WHERE ciclo IS NOT NULL"
+                ).fetchall()
+            ]
+        )
+    return {
+        "total_ciclos": len(ciclos),
+        "ciclos": ciclos,
+    }
+
+
+def resumo_banco(fonte: Path | str | duckdb.DuckDBPyConnection) -> dict[str, Any]:
+    """Retorna indicadores de sanidade do banco de 3 tabelas (100% LGPD-safe)."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        total_linhas = int(con.execute(f"SELECT COUNT(*) FROM {VIEW_ENRIQUECIDA}").fetchone()[0])
+
+        ciclos = ordenar_ciclos(
+            [
+                str(r[0])
+                for r in con.execute(
+                    f"SELECT DISTINCT ciclo FROM {VIEW_ENRIQUECIDA} WHERE ciclo IS NOT NULL"
+                ).fetchall()
+            ]
+        )
+        equipes = [
+            str(r[0])
+            for r in con.execute(
+                f"SELECT DISTINCT nome_equipe FROM {VIEW_ENRIQUECIDA} "
+                f"WHERE nome_equipe IS NOT NULL ORDER BY nome_equipe"
+            ).fetchall()
+        ]
+
+        status_rows = con.execute(
+            f"SELECT COALESCE(status_atividade, '(Sem status)') AS st, COUNT(*) AS qtd "
+            f"FROM {VIEW_ENRIQUECIDA} GROUP BY 1 ORDER BY 2 DESC, 1"
+        ).fetchall()
+        status_encontrados = {str(r[0]): int(r[1]) for r in status_rows}
+
+        total_linhas_concluidas = int(
+            con.execute(
+                f"SELECT COUNT(*) FROM {VIEW_ENRIQUECIDA} WHERE status_norm = ?",
+                [STATUS_CONCLUIDO_CHAVE],
+            ).fetchone()[0]
+        )
+
+        pares_unicos = int(
+            con.execute(
+                f"""
+                SELECT COALESCE(SUM(unicas), 0)
+                FROM (
+                    SELECT ciclo_norm, COUNT(DISTINCT ordem_servico) AS unicas
+                    FROM {VIEW_ENRIQUECIDA}
+                    WHERE status_norm = ? AND ordem_servico IS NOT NULL
+                    GROUP BY ciclo_norm
+                )
+                """,
+                [STATUS_CONCLUIDO_CHAVE],
+            ).fetchone()[0]
+        )
+
+        tot_eq_cad = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_EQUIPES}").fetchone()[0])
+        tot_sv_val = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_SERVICOS}").fetchone()[0])
+        row_fin = con.execute(
+            f"""
+            SELECT
+                COALESCE(SUM(valor_final), 0) AS total_valor,
+                SUM(CASE WHEN equipe_cadastrada THEN 1 ELSE 0 END) AS linhas_com_equipe
+            FROM {VIEW_ENRIQUECIDA}
+            """
+        ).fetchone()
+        valor_total = round(float(row_fin[0]), 2)
+        linhas_com_equipe = int(row_fin[1] or 0)
+
+    return {
+        "total_linhas": total_linhas,
+        "total_ciclos": len(ciclos),
+        "ciclos": ciclos,
+        "total_equipes": len(equipes),
+        "equipes": equipes,
+        "total_equipes_cadastradas_sheets": tot_eq_cad,
+        "total_servicos_valores": tot_sv_val,
+        "taxa_casamento_equipes_pct": round((linhas_com_equipe / total_linhas) * 100, 1)
+        if total_linhas > 0
+        else 0.0,
+        "valor_total_base": valor_total,
+        "status_encontrados": status_encontrados,
+        "total_linhas_concluidas": total_linhas_concluidas,
+        "total_os_concluidas_unicas_por_ciclo": pares_unicos,
+        "ha_os_concluidas_duplicadas_no_mesmo_ciclo": total_linhas_concluidas > pares_unicos,
+        "diferenca_duplicidades_concluidas": max(total_linhas_concluidas - pares_unicos, 0),
+    }
+
+
+def contar_operadores_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str | None = None,
+) -> dict[str, Any]:
+    """Conta operadores distintos (já exibindo o nome real do colaborador quando cadastrado)."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rows = con.execute(
+                f"""
+                SELECT DISTINCT
+                    nome_equipe,
+                    COALESCE(codigo_equipe_norm, ''),
+                    tipo_veiculo,
+                    equipe_cadastrada
+                FROM {VIEW_ENRIQUECIDA}
+                WHERE ciclo_norm = ? AND nome_equipe IS NOT NULL
+                ORDER BY nome_equipe
+                """,
+                [chave_ciclo],
+            ).fetchall()
+            operadores = [str(r[0]) for r in rows]
+            detalhes = [
+                {
+                    "nome_equipe": str(r[0]),
+                    "codigo": str(r[1]),
+                    "tipo_veiculo": str(r[2]),
+                    "cadastrada": bool(r[3]),
+                }
+                for r in rows
+            ]
+            retorno: dict[str, Any] = {
+                "encontrado": True,
+                "ciclo": nome_ciclo,
+                "total_operadores": len(operadores),
+                "operadores": operadores,
+                "detalhes_operadores": detalhes[:50],
+            }
+            if resolucao.get("observacao"):
+                retorno["observacao_ciclo"] = resolucao["observacao"]
+            return retorno
+
+        rows = con.execute(
+            f"""
+            SELECT DISTINCT
+                nome_equipe,
+                COALESCE(codigo_equipe_norm, ''),
+                tipo_veiculo,
+                equipe_cadastrada
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE nome_equipe IS NOT NULL
+            ORDER BY nome_equipe
+            """
+        ).fetchall()
+        operadores = [str(r[0]) for r in rows]
+        return {
+            "encontrado": True,
+            "ciclo": "Todos os ciclos",
+            "total_operadores": len(operadores),
+            "operadores": operadores,
+        }
+
+
+def contar_os_ciclo_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str,
+    deduplicar_os: bool = True,
+) -> dict[str, Any]:
+    """Conta OS realizadas (Concluído), resumo de status e valor financeiro no ciclo."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+        if nome_ciclo is None:
+            return _erro_ciclo_payload(resolucao)
+
+        row_conc = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS linhas_concluidas,
+                COUNT(DISTINCT ordem_servico) AS os_unicas,
+                COALESCE(SUM(CASE WHEN ordem_servico IS NULL THEN 1 ELSE 0 END), 0) AS sem_os,
+                COALESCE(SUM(valor_final), 0) AS valor_concluidas
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm = ? AND status_norm = ?
+            """,
+            [chave_ciclo, STATUS_CONCLUIDO_CHAVE],
+        ).fetchone()
+
+        linhas_concluidas = int(row_conc[0])
+        os_unicas = int(row_conc[1])
+        linhas_sem_os = int(row_conc[2])
+        valor_concluidas = round(float(row_conc[3]), 2)
+
+        valor_total_ciclo = round(
+            float(
+                con.execute(
+                    f"SELECT COALESCE(SUM(valor_final), 0) FROM {VIEW_ENRIQUECIDA} WHERE ciclo_norm = ?",
+                    [chave_ciclo],
+                ).fetchone()[0]
+            ),
+            2,
+        )
+
+        status_rows = con.execute(
+            f"""
+            SELECT COALESCE(status_atividade, '(Sem status)') AS st, COUNT(*) AS qtd
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm = ?
+            GROUP BY 1
+            ORDER BY 2 DESC, 1
+            """,
+            [chave_ciclo],
+        ).fetchall()
+        resumo_status = {str(r[0]): int(r[1]) for r in status_rows}
+        total_registros = sum(resumo_status.values())
+
+    diferenca = max(linhas_concluidas - os_unicas, 0)
+    os_realizadas = os_unicas if deduplicar_os else linhas_concluidas
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo": nome_ciclo,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "os_realizadas": os_realizadas,
+        "os_realizadas_unicas": os_unicas,
+        "linhas_concluidas": linhas_concluidas,
+        "ha_os_concluidas_repetidas": diferenca > 0,
+        "diferenca_duplicidades": diferenca,
+        "linhas_concluidas_sem_numero_os": linhas_sem_os,
+        "total_registros_ciclo": int(total_registros),
+        "valor_total_ciclo": valor_total_ciclo,
+        "valor_concluidas": valor_concluidas,
+        "resumo_por_status": resumo_status,
+    }
+    if resolucao.get("observacao"):
+        retorno["observacao_ciclo"] = resolucao["observacao"]
+    return retorno
+
+
+def avaliar_metas_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str,
+    metas_config: dict[str, int] | None = None,
+    mapa_veiculos: dict[str, str] | None = None,
+    veiculo_padrao: str = VEICULO_PADRAO,
+    deduplicar_os: bool = True,
+) -> dict[str, Any]:
+    """Avalia metas por equipe usando automaticamente o nome e o tipo de veículo da tabela `equipes`."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+        if nome_ciclo is None:
+            return _erro_ciclo_payload(resolucao)
+
+        linhas_equipes = con.execute(
+            f"""
+            SELECT
+                nome_equipe,
+                COALESCE(MIN(codigo_equipe_norm), '') AS codigo_equipe,
+                MIN(equipe_original) AS equipe_original,
+                MIN(tipo_veiculo) AS tipo_veiculo_banco,
+                BOOL_OR(equipe_cadastrada) AS cadastrada,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COALESCE(SUM(valor_final), 0) AS valor_total
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm = ? AND nome_equipe IS NOT NULL
+            GROUP BY nome_equipe
+            ORDER BY nome_equipe
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_ciclo],
+        ).fetchall()
+
+    metas = {
+        "Moto": META_MOTO_PADRAO,
+        "Carro": META_CARRO_PADRAO,
+    }
+    if metas_config:
+        metas.update({k: int(v) for k, v in metas_config.items() if k in metas})
+
+    mapa_normalizado: dict[str, str] = {}
+    if mapa_veiculos:
+        for equipe_nome, veiculo in mapa_veiculos.items():
+            chave_eq = normalizar_chave_texto(equipe_nome)
+            if chave_eq:
+                mapa_normalizado[chave_eq] = veiculo
+
+    bateram: list[dict[str, Any]] = []
+    nao_bateram: list[dict[str, Any]] = []
+    equipes_usando_padrao = 0
+
+    for row in linhas_equipes:
+        equipe = str(row[0])
+        codigo_eq = str(row[1])
+        eq_orig = str(row[2]) if row[2] is not None else equipe
+        veic_banco = str(row[3]) if row[3] is not None else veiculo_padrao
+        cadastrada = bool(row[4])
+        linhas_conc = int(row[5])
+        os_unicas = int(row[6])
+        valor_total = round(float(row[7]), 2)
+
+        chave_eq = normalizar_chave_texto(equipe)
+        chave_orig = normalizar_chave_texto(eq_orig)
+        if chave_eq in mapa_normalizado:
+            tipo_veiculo = mapa_normalizado[chave_eq]
+            usou_padrao = False
+        elif chave_orig in mapa_normalizado:
+            tipo_veiculo = mapa_normalizado[chave_orig]
+            usou_padrao = False
+        elif cadastrada:
+            tipo_veiculo = veic_banco
+            usou_padrao = False
+        else:
+            tipo_veiculo = veiculo_padrao
+            usou_padrao = True
+            equipes_usando_padrao += 1
+
+        meta = int(metas.get(tipo_veiculo, metas["Moto"]))
+        os_realizadas = os_unicas if deduplicar_os else linhas_conc
+
+        bateu = os_realizadas >= meta
+        percentual = round((os_realizadas / meta) * 100, 2) if meta > 0 else 100.0
+        saldo_faltante = max(meta - os_realizadas, 0)
+        excedente = max(os_realizadas - meta, 0)
+
+        item = {
+            "equipe": equipe,
+            "codigo_equipe": codigo_eq,
+            "equipe_cadastrada": cadastrada,
+            "tipo_veiculo": tipo_veiculo,
+            "usando_veiculo_padrao": usou_padrao,
+            "os_realizadas": os_realizadas,
+            "os_realizadas_unicas": os_unicas,
+            "linhas_concluidas": linhas_conc,
+            "meta": meta,
+            "percentual_atingido": percentual,
+            "bateu_meta": bateu,
+            "saldo_faltante": saldo_faltante,
+            "excedente": excedente,
+            "valor_total": valor_total,
+        }
+        if bateu:
+            bateram.append(item)
+        else:
+            nao_bateram.append(item)
+
+    bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
+    nao_bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo": nome_ciclo,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "metas_aplicadas": metas,
+        "veiculo_padrao": veiculo_padrao,
+        "total_equipes": len(linhas_equipes),
+        "total_bateram_meta": len(bateram),
+        "total_nao_bateram_meta": len(nao_bateram),
+        "equipes_usando_veiculo_padrao": equipes_usando_padrao,
+        "bateram_meta": bateram,
+        "nao_bateram_meta": nao_bateram,
+    }
+    if resolucao.get("observacao"):
+        retorno["observacao_ciclo"] = resolucao["observacao"]
+    return retorno
+
+
+def consultar_faturamento_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str | None = None,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    """Apura faturamento (valor_final) total, por status, por serviço e por equipe."""
+    limite = max(1, min(int(top_n), 50))
+    with _usar_conexao(fonte, read_only=True) as con:
+        where_ciclo = ""
+        params: list[Any] = []
+        rotulo_ciclo = "Todos os ciclos"
+        observacao = None
+
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rotulo_ciclo = nome_ciclo
+            observacao = resolucao.get("observacao")
+            where_ciclo = "WHERE ciclo_norm = ?"
+            params = [chave_ciclo]
+
+        tot_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                COALESCE(SUM(CASE WHEN status_norm = 'concluido' THEN valor_final ELSE 0 END), 0) AS valor_concluido,
+                COALESCE(SUM(CASE WHEN status_norm = 'nao concluido' THEN valor_final ELSE 0 END), 0) AS valor_nao_concluido,
+                SUM(CASE WHEN NOT registro_com_valor AND status_norm IN ('concluido', 'nao concluido') THEN 1 ELSE 0 END) AS registros_sem_valor
+            FROM {VIEW_ENRIQUECIDA}
+            {where_ciclo}
+            """,
+            params,
+        ).fetchone()
+
+        serv_rows = con.execute(
+            f"""
+            SELECT
+                COALESCE(descricao_servico, '(Sem descrição)') AS servico,
+                COUNT(*) AS qtd_registros,
+                COALESCE(SUM(valor_final), 0) AS valor_total
+            FROM {VIEW_ENRIQUECIDA}
+            {where_ciclo}
+            GROUP BY 1
+            ORDER BY valor_total DESC, qtd_registros DESC
+            LIMIT ?
+            """,
+            [*params, limite],
+        ).fetchall()
+
+        eq_rows = con.execute(
+            f"""
+            SELECT
+                COALESCE(nome_equipe, '(Sem equipe)') AS equipe,
+                MIN(tipo_veiculo) AS tipo_veiculo,
+                COUNT(*) AS qtd_registros,
+                COALESCE(SUM(valor_final), 0) AS valor_total
+            FROM {VIEW_ENRIQUECIDA}
+            {where_ciclo}
+            GROUP BY 1
+            ORDER BY valor_total DESC, qtd_registros DESC
+            LIMIT ?
+            """,
+            [*params, limite],
+        ).fetchall()
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo": rotulo_ciclo,
+        "total_registros": int(tot_row[0]),
+        "valor_total": round(float(tot_row[1]), 2),
+        "valor_concluido": round(float(tot_row[2]), 2),
+        "valor_nao_concluido": round(float(tot_row[3]), 2),
+        "registros_sem_valor": int(tot_row[4] or 0),
+        "top_servicos": [
+            {
+                "servico": str(r[0]),
+                "quantidade": int(r[1]),
+                "valor_total": round(float(r[2]), 2),
+            }
+            for r in serv_rows
+        ],
+        "top_equipes": [
+            {
+                "equipe": str(r[0]),
+                "tipo_veiculo": str(r[1]) if r[1] else VEICULO_PADRAO,
+                "quantidade": int(r[2]),
+                "valor_total": round(float(r[3]), 2),
+            }
+            for r in eq_rows
+        ],
+    }
+    if observacao:
+        retorno["observacao_ciclo"] = observacao
+    return retorno
+
+
+def os_por_ciclo_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    deduplicar_os: bool = True,
+) -> dict[str, Any]:
+    """Retorna OS realizadas (Concluído) e valor financeiro agrupados por ciclo em ordem cronológica."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(
+            f"""
+            SELECT
+                ciclo,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COALESCE(SUM(valor_final), 0) AS valor_total
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo IS NOT NULL
+            GROUP BY ciclo
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE],
+        ).fetchall()
+
+    por_ciclo = {str(r[0]): (int(r[1]), int(r[2]), round(float(r[3]), 2)) for r in rows}
+    itens = []
+    for ciclo in ordenar_ciclos(list(por_ciclo.keys())):
+        linhas_c, unicas_c, valor_c = por_ciclo[ciclo]
+        itens.append(
+            {
+                "ciclo": ciclo,
+                "os_realizadas": unicas_c if deduplicar_os else linhas_c,
+                "os_realizadas_unicas": unicas_c,
+                "linhas_concluidas": linhas_c,
+                "valor_total": valor_c,
+            }
+        )
+
+    return {
+        "encontrado": True,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "total_ciclos": len(itens),
+        "itens": itens,
+    }
+
+
+def ranking_equipes_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str | None = None,
+    top_n: int = 15,
+    deduplicar_os: bool = True,
+) -> dict[str, Any]:
+    """Retorna o ranking das top N equipes por OS realizadas (usando nome real do colaborador)."""
+    limite = max(1, min(int(top_n), 100))
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rotulo_ciclo = nome_ciclo
+            rows = con.execute(
+                f"""
+                SELECT
+                    nome_equipe,
+                    COUNT(*) AS linhas_concluidas,
+                    COUNT(DISTINCT ordem_servico) AS os_unicas,
+                    COALESCE(SUM(valor_final), 0) AS valor_total
+                FROM {VIEW_ENRIQUECIDA}
+                WHERE ciclo_norm = ? AND status_norm = ? AND nome_equipe IS NOT NULL
+                GROUP BY nome_equipe
+                """,
+                [chave_ciclo, STATUS_CONCLUIDO_CHAVE],
+            ).fetchall()
+        else:
+            rotulo_ciclo = "Todos os ciclos"
+            rows = con.execute(
+                f"""
+                SELECT
+                    nome_equipe,
+                    CAST(SUM(linhas_c) AS BIGINT) AS linhas_concluidas,
+                    CAST(SUM(unicas_c) AS BIGINT) AS os_unicas,
+                    COALESCE(SUM(valor_c), 0) AS valor_total
+                FROM (
+                    SELECT
+                        nome_equipe,
+                        ciclo_norm,
+                        COUNT(*) AS linhas_c,
+                        COUNT(DISTINCT ordem_servico) AS unicas_c,
+                        COALESCE(SUM(valor_final), 0) AS valor_c
+                    FROM {VIEW_ENRIQUECIDA}
+                    WHERE status_norm = ? AND nome_equipe IS NOT NULL
+                    GROUP BY nome_equipe, ciclo_norm
+                )
+                GROUP BY nome_equipe
+                """,
+                [STATUS_CONCLUIDO_CHAVE],
+            ).fetchall()
+
+    itens = []
+    for row in rows:
+        linhas_c = int(row[1])
+        unicas_c = int(row[2])
+        itens.append(
+            {
+                "equipe": str(row[0]),
+                "os_realizadas": unicas_c if deduplicar_os else linhas_c,
+                "os_realizadas_unicas": unicas_c,
+                "linhas_concluidas": linhas_c,
+                "valor_total": round(float(row[3]), 2),
+            }
+        )
+
+    itens.sort(key=lambda x: (-x["os_realizadas"], x["equipe"]))
+    return {
+        "encontrado": True,
+        "ciclo": rotulo_ciclo,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "total_equipes": len(itens),
+        "itens": itens[:limite],
+    }
+
+
+def agrupar_por_dimensao_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    dimensao: str,
+    ciclo: str | None = None,
+    *,
+    apenas_concluidas: bool = True,
+    top_n: int = 15,
+    deduplicar_os: bool = True,
+) -> dict[str, Any]:
+    """Agrupa registros ou OS concluídas por uma dimensão analítica segura da whitelist."""
+    dim = normalizar_chave_texto(dimensao).replace(" ", "_")
+    if dim not in DIMENSOES_GRAFICO_PERMITIDAS:
+        return {
+            "encontrado": False,
+            "erro": (
+                f"Dimensão '{dimensao}' não permitida. "
+                f"Opções válidas: {', '.join(DIMENSOES_GRAFICO_PERMITIDAS)}."
+            ),
+        }
+
+    # Para motivo_nao_execucao, usa automaticamente a versão efetiva (padronizada + fallback)
+    coluna_view = "motivo_nao_execucao_efetivo" if dim == "motivo_nao_execucao" else dim
+    limite = max(1, min(int(top_n), 50))
+    col_sql = _identificador_sql_seguro(coluna_view)
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        colunas_existentes = {
+            str(r[0]) for r in con.execute(f"DESCRIBE {VIEW_ENRIQUECIDA}").fetchall()
+        }
+        if coluna_view not in colunas_existentes:
+            return {
+                "encontrado": False,
+                "erro": f"A coluna '{dim}' não está disponível na view analítica.",
+            }
+
+        filtros = [f"{col_sql} IS NOT NULL", f"TRIM(CAST({col_sql} AS VARCHAR)) <> ''"]
+        params: list[Any] = []
+
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rotulo_ciclo = nome_ciclo
+            filtros.append("ciclo_norm = ?")
+            params.append(chave_ciclo)
+        else:
+            rotulo_ciclo = "Todos os ciclos"
+
+        if apenas_concluidas:
+            filtros.append("status_norm = ?")
+            params.append(STATUS_CONCLUIDO_CHAVE)
+
+        where_sql = " AND ".join(filtros)
+
+        if apenas_concluidas and deduplicar_os:
+            rows = con.execute(
+                f"""
+                SELECT
+                    categoria,
+                    CAST(SUM(unicas_c) AS BIGINT) AS qtd
+                FROM (
+                    SELECT
+                        TRIM(CAST({col_sql} AS VARCHAR)) AS categoria,
+                        ciclo_norm,
+                        COUNT(DISTINCT ordem_servico) AS unicas_c
+                    FROM {VIEW_ENRIQUECIDA}
+                    WHERE {where_sql} AND ordem_servico IS NOT NULL
+                    GROUP BY 1, 2
+                )
+                GROUP BY categoria
+                ORDER BY qtd DESC, categoria ASC
+                """,
+                params,
+            ).fetchall()
+        else:
+            rows = con.execute(
+                f"""
+                SELECT
+                    TRIM(CAST({col_sql} AS VARCHAR)) AS categoria,
+                    COUNT(*) AS qtd
+                FROM {VIEW_ENRIQUECIDA}
+                WHERE {where_sql}
+                GROUP BY 1
+                ORDER BY qtd DESC, categoria ASC
+                """,
+                params,
+            ).fetchall()
+
+    total = sum(int(r[1]) for r in rows)
+    itens = [
+        {
+            "categoria": str(r[0]),
+            "quantidade": int(r[1]),
+            "percentual": round((int(r[1]) / total) * 100, 2) if total > 0 else 0.0,
+        }
+        for r in rows[:limite]
+    ]
+
+    return {
+        "encontrado": True,
+        "dimensao": dim,
+        "ciclo": rotulo_ciclo,
+        "apenas_concluidas": apenas_concluidas,
+        "total_registros": int(total),
+        "total_categorias": len(rows),
+        "itens": itens,
+    }
+
+
+# -----------------------------------------------------------------------------
+# Text-to-SQL Seguro (Somente Leitura + Whitelist AST + Blindagem LGPD + Timeout)
+# -----------------------------------------------------------------------------
+def _limpar_cerca_markdown_sql(sql: str) -> str:
+    """Remove eventual bloco ```sql ... ``` caso o LLM envie a consulta cercada em Markdown."""
+    texto = sql.strip()
+    m = re.fullmatch(r"```(?:sql)?\s*\r?\n(.*?)\r?\n?```", texto, flags=re.IGNORECASE | re.DOTALL)
+    return m.group(1).strip() if m else texto
+
+
+def _remover_comentarios_e_strings_sql(sql: str) -> str:
+    """Retorna uma cópia do SQL com comentários removidos e literais '...' substituídos por espaço.
+
+    Usada exclusivamente na pré-validação lexical para detectar múltiplos comandos (`;`)
+    e palavras-chave destrutivas sem gerar falsos positivos em textos dentro de aspas simples.
+    """
+    resultado: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        prox = sql[i + 1] if i + 1 < n else ""
+
+        # Comentário de linha: -- ... \n
+        if ch == "-" and prox == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            resultado.append(" ")
+            continue
+
+        # Comentário de bloco: /* ... */ (suportando aninhamento do padrão SQL/DuckDB)
+        if ch == "/" and prox == "*":
+            profundidade = 1
+            i += 2
+            while i < n and profundidade > 0:
+                if i + 1 < n and sql[i] == "/" and sql[i + 1] == "*":
+                    profundidade += 1
+                    i += 2
+                elif i + 1 < n and sql[i] == "*" and sql[i + 1] == "/":
+                    profundidade -= 1
+                    i += 2
+                else:
+                    i += 1
+            if profundidade != 0:
+                raise ErroSegurancaSQL("Comentário de bloco SQL não fechado.")
+            resultado.append(" ")
+            continue
+
+        # Literal de string com aspas simples ('...' com escape '')
+        if ch == "'":
+            i += 1
+            fechado = False
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    fechado = True
+                    break
+                i += 1
+            if not fechado:
+                raise ErroSegurancaSQL("Literal de string SQL não fechado.")
+            resultado.append(" '' ")
+            continue
+
+        # Dollar-quoted strings ($$...$$ ou $tag$...$tag$) não são necessárias em consultas analíticas
+        if ch == "$":
+            m_dollar = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+            if m_dollar:
+                raise ErroSegurancaSQL(
+                    "Delimitadores dollar-quoted ($...$) não são permitidos em consultas analíticas."
+                )
+
+        resultado.append(ch)
+        i += 1
+
+    return "".join(resultado)
+
+
+def _validar_ast_sql_recursivo(
+    no: Any,
+    ctes_em_escopo: frozenset[str],
+) -> None:
+    """Percorre a AST JSON gerada pelo DuckDB aplicando lista branca estrita de objetos e funções."""
+    if isinstance(no, list):
+        for item in no:
+            _validar_ast_sql_recursivo(item, ctes_em_escopo)
+        return
+
+    if not isinstance(no, dict):
+        return
+
+    tipo = no.get("type")
+    classe = no.get("class")
+
+    # 1. Bloqueia comandos administrativos disfarçados de SELECT (DESCRIBE / SUMMARIZE / SHOW)
+    if tipo == "SHOW_REF":
+        raise ErroSegurancaSQL(
+            "Comandos DESCRIBE, SUMMARIZE e SHOW não são permitidos. Utilize apenas SELECT ou WITH."
+        )
+
+    # 2. Bloqueia qualquer table function (read_csv, read_parquet, glob, duckdb_tables, query_table, etc.)
+    if tipo == "TABLE_FUNCTION":
+        fn_nome = str((no.get("function") or {}).get("function_name") or "desconhecida")
+        raise ErroSegurancaSQL(
+            f"Função de tabela '{fn_nome}' não é permitida por segurança. "
+            "Consulte apenas as tabelas/views analíticas autorizadas."
+        )
+
+    # 3. Bloqueia tipos de nó de consulta fora do conjunto SELECT/UNION/CTE
+    if isinstance(tipo, str) and tipo.endswith("_NODE") and tipo not in TIPOS_NO_CONSULTA_SQL_PERMITIDOS:
+        raise ErroSegurancaSQL(f"Operação SQL '{tipo}' não é permitida. Utilize apenas SELECT/WITH.")
+
+    # 4. Valida funções escalares / de sistema / leitura de arquivo
+    if classe == "FUNCTION" or tipo == "FUNCTION":
+        fn_nome = str(no.get("function_name") or "").strip().lower()
+        fn_schema = str(no.get("schema") or "").strip().lower()
+        fn_catalog = str(no.get("catalog") or "").strip().lower()
+        if fn_catalog or (fn_schema and fn_schema != "main"):
+            raise ErroSegurancaSQL(
+                f"Chamada de função qualificada por catálogo/schema externo ('{fn_catalog}.{fn_schema}.{fn_nome}') não é permitida."
+            )
+        if fn_nome in FUNCOES_SQL_PROIBIDAS or any(
+            fn_nome.startswith(pref) for pref in PREFIXOS_FUNCAO_SQL_PROIBIDOS
+        ):
+            raise ErroSegurancaSQL(
+                f"Função SQL '{fn_nome}' bloqueada por segurança (acesso externo ou metadados de sistema)."
+            )
+
+    # 5. Bloqueia explicitamente referências a qualquer coluna restrita por LGPD
+    if classe == "COLUMN_REF" or tipo == "COLUMN_REF":
+        nomes_col = no.get("column_names") or []
+        for nome_col in nomes_col:
+            col_lower = str(nome_col).strip().lower()
+            if col_lower in COLUNAS_LGPD_PROIBIDAS:
+                raise ErroSegurancaSQL(
+                    f"Acesso negado por política de privacidade (LGPD): a coluna '{col_lower}' "
+                    "contém dado pessoal/sensível e nunca pode ser consultada pela IA."
+                )
+
+    # 6. Valida toda referência de tabela/view (`BASE_TABLE`) contra lista branca + CTEs em escopo
+    if tipo == "BASE_TABLE":
+        catalog = str(no.get("catalog_name") or "").strip().lower()
+        schema = str(no.get("schema_name") or "").strip().lower()
+        tabela = str(no.get("table_name") or "").strip().lower()
+
+        if catalog:
+            raise ErroSegurancaSQL(
+                f"Acesso a catálogo externo '{catalog}' não é permitido."
+            )
+        if schema and schema != "main":
+            raise ErroSegurancaSQL(
+                f"Acesso ao schema '{schema}' não é permitido (apenas objetos analíticos do schema principal)."
+            )
+
+        eh_cte_local = (not schema) and (tabela in ctes_em_escopo)
+        if not eh_cte_local and tabela not in OBJETOS_SQL_ANALITICO_PERMITIDOS:
+            if tabela == TABELA_FECHAMENTO:
+                raise ErroSegurancaSQL(
+                    "Acesso bloqueado por LGPD: a tabela bruta `fechamento` contém dados pessoais "
+                    "de moradores. Consulte exclusivamente a view `vw_fechamento_enriquecido`."
+                )
+            permitidos_txt = ", ".join(sorted(OBJETOS_SQL_ANALITICO_PERMITIDOS))
+            raise ErroSegurancaSQL(
+                f"Objeto '{tabela}' não autorizado. Objetos permitidos: {permitidos_txt}."
+            )
+
+    # 7. Processa `cte_map` mantendo escopo léxico de CTEs (evita mascaramento ou acesso indevido)
+    novo_escopo = set(ctes_em_escopo)
+    cte_map = no.get("cte_map")
+    if isinstance(cte_map, dict) and isinstance(cte_map.get("map"), list):
+        for entrada in cte_map["map"]:
+            if not isinstance(entrada, dict):
+                continue
+            nome_cte = str(entrada.get("key") or "").strip().lower()
+            if nome_cte == TABELA_FECHAMENTO or nome_cte.startswith("_"):
+                raise ErroSegurancaSQL(
+                    f"Nome de CTE '{nome_cte}' reservado/proibido por segurança."
+                )
+            # Valida o corpo da CTE antes/com o escopo vigente (permite CTE anterior e recursiva segura)
+            novo_escopo.add(nome_cte)
+            _validar_ast_sql_recursivo(entrada.get("value"), frozenset(novo_escopo))
+
+    escopo_filhos = frozenset(novo_escopo)
+    for chave, valor in no.items():
+        if chave == "cte_map":
+            continue
+        _validar_ast_sql_recursivo(valor, escopo_filhos)
+
+
+def validar_sql_analitico(sql: str) -> str:
+    """Valida uma consulta SQL em múltiplas camadas (lexical + AST nativo do DuckDB + LGPD).
+
+    Regras inegociáveis:
+    - Apenas 1 único comando `SELECT` ou `WITH ... SELECT`.
+    - Proibidos comandos DML/DDL/administrativos (`INSERT`, `UPDATE`, `DELETE`, `DROP`,
+      `ALTER`, `CREATE`, `COPY`, `ATTACH`, `PRAGMA`, `SET`, `CALL`, etc.).
+    - Lista branca estrita de objetos: `vw_fechamento_enriquecido`, `equipes`,
+      `servicos_valores` e `vw_pendencias_cadastro` (bloqueia `fechamento` por LGPD).
+    - Proibidas funções de leitura de arquivos, catálogo ou ambiente.
+    - Proibida qualquer referência a colunas LGPD.
+
+    Retorna o SQL sanitizado (sem ponto e vírgula final), pronto para execução somente leitura.
+    """
+    if not isinstance(sql, str) or not sql.strip():
+        raise ErroSegurancaSQL("A consulta SQL não pode estar vazia.")
+
+    sql_limpo = _limpar_cerca_markdown_sql(sql)
+    if len(sql_limpo) > MAX_TAMANHO_SQL_CARACTERES:
+        raise ErroSegurancaSQL(
+            f"Consulta SQL excede o tamanho máximo permitido ({MAX_TAMANHO_SQL_CARACTERES} caracteres)."
+        )
+
+    # Camada 1: Pré-validação lexical fora de strings e comentários
+    sem_strings = _remover_comentarios_e_strings_sql(sql_limpo).strip()
+    if not sem_strings:
+        raise ErroSegurancaSQL("A consulta SQL não contém instruções executáveis.")
+
+    # Permite no máximo um ponto e vírgula opcional no final; rejeita múltiplos comandos
+    if sem_strings.endswith(";"):
+        sem_strings = sem_strings[:-1].rstrip()
+        sql_limpo = re.sub(r";\s*$", "", sql_limpo).rstrip()
+    if ";" in sem_strings:
+        raise ErroSegurancaSQL(
+            "Múltiplos comandos SQL separados por ';' não são permitidos."
+        )
+
+    # Primeiro token obrigatoriamente SELECT ou WITH
+    m_inicio = re.match(r"^\s*([A-Za-z_]+)\b", sem_strings)
+    primeiro_token = m_inicio.group(1).lower() if m_inicio else ""
+    if primeiro_token not in {"select", "with"}:
+        raise ErroSegurancaSQL(
+            f"Comando '{primeiro_token or 'desconhecido'}' não permitido. "
+            "Apenas consultas de leitura iniciadas com SELECT ou WITH são aceitas."
+        )
+
+    # Verifica tokens proibidos fora de literais
+    tokens = {t.lower() for t in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", sem_strings)}
+    proibidos_encontrados = sorted(tokens & PALAVRAS_SQL_PROIBIDAS)
+    if proibidos_encontrados:
+        raise ErroSegurancaSQL(
+            f"Palavra-chave SQL proibida detectada: {', '.join(proibidos_encontrados).upper()}. "
+            "Apenas consultas SELECT/WITH de leitura são permitidas."
+        )
+
+    # Camada 2: Parseamento oficial pela AST do próprio DuckDB em memória isolada
+    con_parser = duckdb.connect(":memory:", config={"enable_external_access": "false"})
+    try:
+        ast_json_str = con_parser.execute("SELECT json_serialize_sql(?)", [sql_limpo]).fetchone()[0]
+    except Exception as exc:
+        raise ErroSegurancaSQL(f"Não foi possível analisar a sintaxe SQL: {exc}") from exc
+    finally:
+        con_parser.close()
+
+    ast = json.loads(ast_json_str)
+    if ast.get("error"):
+        msg = str(ast.get("error_message") or "Erro de sintaxe SQL.")
+        if "only select statements" in msg.lower():
+            raise ErroSegurancaSQL(
+                "Apenas instruções SELECT/WITH são permitidas (comandos de escrita ou sistema bloqueados)."
+            )
+        raise ErroSegurancaSQL(f"Consulta SQL inválida: {msg}")
+
+    statements = ast.get("statements") or []
+    if len(statements) != 1:
+        raise ErroSegurancaSQL(
+            "Apenas uma única consulta SELECT por chamada é permitida."
+        )
+
+    _validar_ast_sql_recursivo(statements[0], frozenset())
+    return sql_limpo
+
+
+def _serializar_valor_sql(valor: Any) -> Any:
+    """Converte valores retornados pelo DuckDB para tipos JSON-safe sem perda numérica."""
+    if valor is None:
+        return None
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, Decimal):
+        return round(float(valor), 4)
+    if isinstance(valor, float):
+        if math.isnan(valor) or math.isinf(valor):
+            return None
+        return round(valor, 4)
+    if isinstance(valor, int):
+        return valor
+    if isinstance(valor, datetime):
+        return valor.isoformat(sep=" ", timespec="seconds")
+    if isinstance(valor, date):
+        return valor.isoformat()
+    if isinstance(valor, (bytes, bytearray)):
+        return valor.decode("utf-8", errors="replace")
+    if pd.isna(valor):
+        return None
+    return str(valor)
+
+
+def _desambiguar_colunas_sql(nomes_brutos: list[str]) -> list[str]:
+    """Garante nomes únicos nas colunas de saída (ex.: `cidade`, `cidade_2`) sem perda silenciosa."""
+    vistos: dict[str, int] = {}
+    nomes_unicos: list[str] = []
+    for idx, nome in enumerate(nomes_brutos, start=1):
+        base = str(nome or f"col_{idx}").strip() or f"col_{idx}"
+        if base not in vistos:
+            vistos[base] = 1
+            nomes_unicos.append(base)
+        else:
+            vistos[base] += 1
+            nomes_unicos.append(f"{base}_{vistos[base]}")
+    return nomes_unicos
+
+
+@contextmanager
+def _usar_conexao_sql_segura(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Abre conexão DuckDB blindada (`read_only=True`, sem acesso externo e config travada)."""
+    if isinstance(fonte, duckdb.DuckDBPyConnection):
+        yield fonte
+        return
+
+    caminho = Path(fonte)
+    if not caminho.exists():
+        raise FileNotFoundError(f"Banco DuckDB não encontrado em: {caminho}")
+
+    con = duckdb.connect(
+        str(caminho),
+        read_only=True,
+        config={
+            "enable_external_access": "false",
+            "lock_configuration": "true",
+        },
+    )
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def consultar_sql_analitico_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    sql: str,
+    *,
+    limite_linhas: int = LIMITE_LINHAS_SQL_PADRAO,
+    timeout_segundos: float = TIMEOUT_SQL_ANALITICO_SEGUNDOS,
+) -> dict[str, Any]:
+    """Executa uma consulta SQL analítica segura sobre as views/tabelas autorizadas (LGPD-safe).
+
+    Camadas de blindagem:
+    1. Validação lexical + AST nativo do DuckDB (`validar_sql_analitico`) permitindo apenas
+       `SELECT`/`WITH` sobre `vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e
+       `vw_pendencias_cadastro`, bloqueando `fechamento`, colunas LGPD, DDL/DML e I/O externo.
+    2. Conexão estritamente `read_only=True` com `enable_external_access=false` e
+       `lock_configuration=true`.
+    3. Limite automático de linhas (`LIMIT` máximo de 200 linhas) e interrupção real por
+       timeout (`watchdog` em thread dedicada + `con.interrupt()`).
+    4. Pós-verificação dos nomes de colunas retornados contra `COLUNAS_LGPD_PROIBIDAS`.
+    """
+    inicio = time.perf_counter()
+    try:
+        sql_validado = validar_sql_analitico(sql)
+    except ErroSegurancaSQL as exc:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": True,
+            "erro": str(exc),
+            "sql_solicitado": str(sql or "").strip(),
+        }
+
+    limite_efetivo = max(1, min(int(limite_linhas), LIMITE_LINHAS_SQL_MAXIMO))
+    timeout_efetivo = max(0.05, min(float(timeout_segundos), TIMEOUT_SQL_ANALITICO_MAXIMO_SEGUNDOS))
+
+    # Encapsula a consulta com LIMIT + 1 para detectar truncamento sem precisar de 2ª query
+    sql_encapsulado = (
+        f"SELECT * FROM (\n{sql_validado}\n) AS _consulta_analitica\n"
+        f"LIMIT {limite_efetivo + 1}"
+    )
+
+    try:
+        with _usar_conexao_sql_segura(fonte) as con:
+            concluido = threading.Event()
+
+            def _watchdog_timeout() -> None:
+                # Aguarda o prazo; se a consulta ainda estiver ativa, sinaliza `con.interrupt()`
+                # periodicamente até encerrar (evita race condition de disparo único durante o bind).
+                if concluido.wait(timeout_efetivo):
+                    return
+                while not concluido.is_set():
+                    try:
+                        con.interrupt()
+                    except Exception:
+                        break
+                    if concluido.wait(0.05):
+                        break
+
+            watchdog = threading.Thread(target=_watchdog_timeout, daemon=True)
+            watchdog.start()
+            try:
+                cursor = con.execute(sql_encapsulado)
+                desc = cursor.description or []
+                colunas_brutas = [str(d[0]) for d in desc]
+                linhas_raw = cursor.fetchall()
+            finally:
+                concluido.set()
+                watchdog.join(timeout=1.0)
+    except duckdb.InterruptException:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": False,
+            "timeout_excedido": True,
+            "erro": (
+                f"A consulta excedeu o tempo máximo permitido ({timeout_efetivo:.1f}s) e foi interrompida. "
+                "Simplifique a consulta, adicione filtros (ex.: por ciclo) ou agregue os dados."
+            ),
+            "sql_executado": sql_validado,
+        }
+    except Exception as exc:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": False,
+            "erro": f"Erro ao executar consulta SQL analítica: {exc}",
+            "sql_executado": sql_validado,
+        }
+
+    # Barreira final LGPD pós-execução: nenhuma coluna proibida pode sair na resposta
+    for col_bruta in colunas_brutas:
+        if col_bruta.strip().lower() in COLUNAS_LGPD_PROIBIDAS:
+            return {
+                "encontrado": False,
+                "bloqueado_seguranca": True,
+                "erro": (
+                    f"Bloqueio LGPD pós-execução: coluna restrita '{col_bruta}' detectada no resultado."
+                ),
+                "sql_executado": sql_validado,
+            }
+
+    truncado = len(linhas_raw) > limite_efetivo
+    linhas_finais = linhas_raw[:limite_efetivo]
+    colunas = _desambiguar_colunas_sql(colunas_brutas)
+
+    linhas_serializadas = [
+        {col: _serializar_valor_sql(val) for col, val in zip(colunas, row)}
+        for row in linhas_finais
+    ]
+
+    duracao_ms = round((time.perf_counter() - inicio) * 1000, 1)
+    return {
+        "encontrado": True,
+        "bloqueado_seguranca": False,
+        "sql_executado": sql_validado,
+        "limite_aplicado": limite_efetivo,
+        "colunas": colunas,
+        "total_linhas_retornadas": len(linhas_serializadas),
+        "truncado": truncado,
+        "duracao_ms": duracao_ms,
+        "linhas": linhas_serializadas,
+    }
+
+
+# -----------------------------------------------------------------------------
+# Exportação Consolidada (SELECT * fechamento + colaborador + valores)
+# -----------------------------------------------------------------------------
+def _montar_sql_exportacao_consolidada(anonimizar_lgpd: bool = False) -> str:
+    """Monta SELECT de todas as colunas de `fechamento` enriquecidas com dados da equipe.
+
+    A coluna `valor_item` já traz o valor consolidado (`COALESCE(f.valor_item, valor da tabela)`),
+    evitando colunas duplicadas de valor na planilha exportada.
+    """
+    expr_valor_item = """COALESCE(
+        f.valor_item,
+        CAST(
+            CASE
+                WHEN f._status_norm = 'concluido'     THEN sv.valor_concluido
+                WHEN f._status_norm = 'nao concluido' THEN sv.valor_nao_concluido
+                ELSE CAST(0.00 AS DECIMAL(12, 2))
+            END AS DECIMAL(12, 4)
+        )
+    ) AS valor_item"""
+
+    cols_fech = []
+    for col in COLUNAS_FECHAMENTO_ORIGINAIS:
+        if anonimizar_lgpd and col in COLUNAS_LGPD_PROIBIDAS:
+            continue
+        if col == "valor_item":
+            cols_fech.append(expr_valor_item)
+        else:
+            cols_fech.append(f"f.{_identificador_sql_seguro(col)}")
+
+    cols_enriquecidas = [
+        "COALESCE(e.colaborador, f.equipe) AS colaborador",
+        "e.funcao AS funcao_equipe",
+        "e.contrato AS contrato_equipe",
+        "e.cidade AS cidade_equipe",
+        "COALESCE(e.tipo_veiculo, 'Moto') AS tipo_veiculo",
+        """CASE
+            WHEN COALESCE(e.tipo_veiculo, 'Moto') = 'Carro' THEN CAST(? AS INTEGER)
+            ELSE CAST(? AS INTEGER)
+        END AS meta""",
+    ]
+    select_sql = ",\n    ".join([*cols_fech, *cols_enriquecidas])
+    return f"""
+SELECT
+    {select_sql}
+FROM {TABELA_FECHAMENTO} AS f
+LEFT JOIN {TABELA_EQUIPES} AS e
+    ON f._codigo_equipe_norm = e.codigo_equipe_norm
+LEFT JOIN {TABELA_SERVICOS} AS sv
+    ON f._descricao_servico_norm = sv.descricao_servico_norm
+"""
+
+
+def obter_dataframe_consolidado_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    ciclos: list[str] | None = None,
+    anonimizar_lgpd: bool = False,
+    metas_config: dict[str, int] | None = None,
+) -> pd.DataFrame:
+    """Retorna DataFrame consolidado (`fechamento` + colaborador + tipo_veiculo + meta)."""
+    meta_moto = int((metas_config or {}).get("Moto", META_MOTO_PADRAO))
+    meta_carro = int((metas_config or {}).get("Carro", META_CARRO_PADRAO))
+    sql = _montar_sql_exportacao_consolidada(anonimizar_lgpd=anonimizar_lgpd)
+    params: list[Any] = [meta_carro, meta_moto]
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        if ciclos:
+            chaves_validas: list[str] = []
+            for c in ciclos:
+                nome_c, chave_c, _ = _resolver_ciclo_sql(con, c)
+                if nome_c is not None:
+                    chaves_validas.append(chave_c)
+            if not chaves_validas:
+                return pd.DataFrame()
+            placeholders = ", ".join("?" for _ in chaves_validas)
+            sql += f"\nWHERE f._ciclo_norm IN ({placeholders})"
+            params.extend(chaves_validas)
+
+        sql += "\nORDER BY f._data_atividade NULLS LAST, f.ciclo, f.ordem_servico"
+        return con.execute(sql, params).df()
+
+
+def _limpar_celula_xlsx(valor: Any) -> Any:
+    """Garante compatibilidade de tipos (Decimal/NaN/pd.NA) com openpyxl write_only."""
+    if valor is None:
+        return None
+    if isinstance(valor, Decimal):
+        return float(valor)
+    if isinstance(valor, float) and pd.isna(valor):
+        return None
+    if valor is pd.NA:
+        return None
+    return valor
+
+
+def exportar_consolidado_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    formato: str = "csv",
+    ciclos: list[str] | None = None,
+    anonimizar_lgpd: bool = False,
+    metas_config: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Exporta a base consolidada (fechamento + colaborador + tipo_veiculo + meta) em `.csv` ou `.xlsx`.
+
+    - CSV: UTF-8 com BOM (`utf-8-sig`), separador `;` e decimal `,` (padrão Excel Brasil).
+    - XLSX: geração em modo streaming (`openpyxl.Workbook(write_only=True)`), reduzindo RAM.
+    """
+    fmt = formato.strip().lower().lstrip(".")
+    if fmt not in {"csv", "xlsx"}:
+        raise ValueError("Formato inválido. Utilize 'csv' ou 'xlsx'.")
+
+    inicio = time.perf_counter()
+    df = obter_dataframe_consolidado_banco(
+        fonte,
+        ciclos=ciclos,
+        anonimizar_lgpd=anonimizar_lgpd,
+        metas_config=metas_config,
+    )
+    if df.empty:
+        raise ValueError("Nenhum registro encontrado para os filtros de exportação selecionados.")
+
+    sufixo_ciclo = "todos_ciclos"
+    if ciclos:
+        limpos = [re.sub(r"[^0-9A-Za-z]+", "_", c).strip("_") for c in ciclos]
+        sufixo_ciclo = "_".join(limpos[:3]) if len(limpos) <= 3 else f"{len(limpos)}_ciclos"
+    sufixo_lgpd = "_sem_lgpd" if anonimizar_lgpd else ""
+    base_nome = f"fechamento_consolidado_{sufixo_ciclo}{sufixo_lgpd}"
+
+    if fmt == "csv":
+        csv_texto = df.to_csv(
+            index=False,
+            sep=";",
+            decimal=",",
+        )
+        conteudo = csv_texto.encode("utf-8-sig")
+        nome_arquivo = f"{base_nome}.csv"
+        mime = "text/csv; charset=utf-8"
+    else:
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet(title="fechamento_consolidado")
+        ws.append(df.columns.tolist())
+        for linha in df.itertuples(index=False, name=None):
+            ws.append([_limpar_celula_xlsx(v) for v in linha])
+        buffer = BytesIO()
+        wb.save(buffer)
+        conteudo = buffer.getvalue()
+        nome_arquivo = f"{base_nome}.xlsx"
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    duracao = round(time.perf_counter() - inicio, 2)
+    tamanho_mb = round(len(conteudo) / (1024 * 1024), 2)
+    return {
+        "bytes": conteudo,
+        "nome_arquivo": nome_arquivo,
+        "mime": mime,
+        "total_linhas": int(len(df)),
+        "total_colunas": int(len(df.columns)),
+        "tamanho_mb": tamanho_mb,
+        "duracao_segundos": duracao,
+    }

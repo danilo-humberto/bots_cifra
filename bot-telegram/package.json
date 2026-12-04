@@ -1,0 +1,17 @@
+{
+  "name": "bot-movimentacao-ativos-ti",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bot de Telegram + Google Apps Script + Gemini Flash para movimentacao de ativos de TI em Google Sheets",
+  "scripts": {
+    "clasp:login": "clasp login",
+    "clasp:create": "clasp create --type standalone --title \"Bot Movimentacao Ativos TI\" --rootDir ./src",
+    "clasp:push": "clasp push",
+    "clasp:open": "clasp open-script",
+    "clasp:logs": "clasp logs --watch"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.0.0",
+    "@types/google-apps-script": "^2.0.0"
+  }
+}

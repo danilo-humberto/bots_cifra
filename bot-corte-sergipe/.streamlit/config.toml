@@ -1,0 +1,3 @@
+[server]
+# Permite upload de planilhas grandes (até 1 GB) sem erro de limite padrão de 200 MB
+maxUploadSize = 1024

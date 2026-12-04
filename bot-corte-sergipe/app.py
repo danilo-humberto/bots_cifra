@@ -1,0 +1,905 @@
+"""Interface Streamlit do Bot Corte Sergipe com navegação limpa em 2 views.
+
+Arquitetura visual:
+- Sidebar minimalista com 2 views principais:
+    1. `💬 Chatbot`: experiência focada de conversa analítica + gráficos interativos.
+    2. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
+       cargas (novo ciclo / equipes / reconstrução), exportação consolidada (.csv/.xlsx),
+       metas, editor da tabela de preços (`servicos_valores`), veículos e IA.
+"""
+
+from __future__ import annotations
+
+import os
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+from dotenv import load_dotenv
+
+from agente import (
+    MODELO_PADRAO,
+    MODELOS_SUGERIDOS,
+    RegistroFerramenta,
+    perguntar_ao_agente,
+)
+from banco import (
+    BANCO_PADRAO_PATH,
+    RAIZ_PROJETO,
+    adicionar_ou_atualizar_ciclo_fechamento,
+    atualizar_equipes_banco,
+    atualizar_valores_servicos_banco,
+    banco_existe_e_valido,
+    consultar_pendencias_cadastro_banco,
+    exportar_consolidado_banco,
+    listar_equipes_banco,
+    listar_servicos_valores_banco,
+    obter_metadados_banco,
+    reconstruir_banco_completo,
+    resumo_banco,
+)
+from config import (
+    MODO_CONTAGEM_LINHAS,
+    MODO_CONTAGEM_UNICA,
+    VEICULO_PADRAO,
+    carregar_config,
+    salvar_config,
+)
+from graficos import (
+    EspecificacaoGrafico,
+    construir_grafico_altair,
+    construir_paineis_metas,
+)
+
+load_dotenv()
+
+st.set_page_config(
+    page_title="Bot Corte Sergipe",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+VIEW_CHAT = "chat"
+VIEW_PAINEL = "painel"
+
+
+def _formatar_inteiro(valor: int) -> str:
+    return f"{int(valor):,}".replace(",", ".")
+
+
+def _formatar_brl(valor: float) -> str:
+    texto = f"{float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {texto}"
+
+
+def _recarregar_resumo_banco(caminho_banco: Path) -> None:
+    """Atualiza resumo, metadados e pendências do banco DuckDB na sessão."""
+    st.session_state["exportacao_pronta"] = None
+    if banco_existe_e_valido(caminho_banco):
+        st.session_state["resumo_banco"] = resumo_banco(caminho_banco)
+        st.session_state["metadados_banco"] = obter_metadados_banco(caminho_banco)
+        st.session_state["pendencias_banco"] = consultar_pendencias_cadastro_banco(caminho_banco)
+        st.session_state["banco_ativo"] = str(caminho_banco)
+    else:
+        st.session_state["resumo_banco"] = None
+        st.session_state["metadados_banco"] = None
+        st.session_state["pendencias_banco"] = None
+        st.session_state["banco_ativo"] = None
+
+
+def _inicializar_estado() -> None:
+    if "config" not in st.session_state:
+        st.session_state["config"] = carregar_config()
+    if "mensagens" not in st.session_state:
+        st.session_state["mensagens"] = []
+    if "interaction_id" not in st.session_state:
+        st.session_state["interaction_id"] = None
+    if "pergunta_rapida" not in st.session_state:
+        st.session_state["pergunta_rapida"] = None
+    if "exportacao_pronta" not in st.session_state:
+        st.session_state["exportacao_pronta"] = None
+    if "view_ativa" not in st.session_state:
+        st.session_state["view_ativa"] = VIEW_CHAT
+    if "chave_api_sessao" not in st.session_state:
+        st.session_state["chave_api_sessao"] = ""
+    if "modelo_escolhido" not in st.session_state:
+        st.session_state["modelo_escolhido"] = (os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
+    if "banco_inicializado" not in st.session_state:
+        _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+        st.session_state["banco_inicializado"] = True
+
+
+def _resetar_contexto_ia() -> None:
+    st.session_state["interaction_id"] = None
+
+
+def _obter_chave_api() -> str:
+    chave_env = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if chave_env:
+        return chave_env
+    return str(st.session_state.get("chave_api_sessao") or "").strip()
+
+
+# -----------------------------------------------------------------------------
+# Sidebar minimalista (2 views + status compacto)
+# -----------------------------------------------------------------------------
+def _renderizar_sidebar() -> str:
+    resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
+    metadados: dict[str, Any] | None = st.session_state["metadados_banco"]
+
+    with st.sidebar:
+        st.title("⚡ Bot Corte Sergipe")
+        st.caption("Corte & Religação • DuckDB + Gemini")
+
+        st.divider()
+
+        rotulos_views = {
+            VIEW_CHAT: "💬 Chatbot Analítico",
+            VIEW_PAINEL: "⚙️ Painel & Configurações",
+        }
+        view_escolhida = st.radio(
+            "Navegação",
+            options=[VIEW_CHAT, VIEW_PAINEL],
+            index=0 if st.session_state["view_ativa"] == VIEW_CHAT else 1,
+            format_func=lambda v: rotulos_views[v],
+            label_visibility="collapsed",
+        )
+        st.session_state["view_ativa"] = view_escolhida
+
+        st.divider()
+
+        if resumo is not None and metadados is not None:
+            st.caption(
+                f"🟢 **Banco conectado** (`{metadados['tamanho_banco_mb']} MB`)  \n"
+                f"{_formatar_inteiro(resumo['total_linhas'])} linhas • "
+                f"{resumo['total_ciclos']} ciclo(s)"
+            )
+        else:
+            st.caption("🟡 **Banco não construído**  \nAbra *Painel & Configurações*.")
+
+        if view_escolhida == VIEW_CHAT and st.session_state["mensagens"]:
+            if st.button("🗑️ Nova conversa", width="stretch"):
+                st.session_state["mensagens"] = []
+                _resetar_contexto_ia()
+                st.rerun()
+
+    return view_escolhida
+
+
+# -----------------------------------------------------------------------------
+# Componentes de Gráficos e Auditoria (View 1 — Chatbot)
+# -----------------------------------------------------------------------------
+def _renderizar_graficos(graficos: list[EspecificacaoGrafico]) -> None:
+    """Renderiza os gráficos Altair interativos e a tabela de apoio logo abaixo da resposta."""
+    for spec in graficos:
+        try:
+            if (
+                spec.tipo == "metas_equipes"
+                and spec.metadados.get("modo_visual") == "panorama_completo"
+            ):
+                paineis = construir_paineis_metas(spec)
+                st.markdown(f"#### {spec.titulo}")
+                col_esq, col_dir = st.columns([1, 1.5])
+                with col_esq:
+                    st.altair_chart(paineis["rosca"], width="stretch")
+                with col_dir:
+                    st.altair_chart(paineis["faixas"], width="stretch")
+                st.altair_chart(paineis["todas_equipes"], width="stretch")
+            else:
+                chart = construir_grafico_altair(spec)
+                st.altair_chart(chart, width="stretch")
+        except Exception as exc:
+            st.warning(f"Não foi possível renderizar o gráfico '{spec.titulo}': {exc}")
+            continue
+
+        if spec.subtitulo:
+            st.caption(spec.subtitulo)
+
+        with st.expander(f"Ver tabela completa do gráfico — {spec.titulo} ({len(spec.dados)} linha(s))"):
+            df_tabela = pd.DataFrame(spec.dados).drop(columns=["rotulo"], errors="ignore")
+            st.dataframe(df_tabela, hide_index=True, width="stretch")
+
+
+def _renderizar_consultas_sql(ferramentas: list[RegistroFerramenta]) -> None:
+    """Exibe bloco expansível dedicado com o SQL analítico executado (auditoria gerencial)."""
+    consultas_sql = [f for f in ferramentas if f.nome == "consultar_sql_analitico"]
+    if not consultas_sql:
+        return
+
+    titulo = (
+        f"🔍 Ver consulta SQL executada ({len(consultas_sql)} consulta(s) • somente leitura / LGPD-safe)"
+    )
+    with st.expander(titulo, expanded=False):
+        for idx, item in enumerate(consultas_sql, start=1):
+            res = item.resultado if isinstance(item.resultado, dict) else {}
+            sql_texto = str(
+                res.get("sql_executado")
+                or res.get("sql_solicitado")
+                or item.argumentos.get("sql")
+                or ""
+            ).strip()
+
+            if len(consultas_sql) > 1:
+                st.markdown(f"**Consulta #{idx}**")
+            if sql_texto:
+                st.code(sql_texto, language="sql")
+
+            if res.get("encontrado"):
+                total_linhas = int(res.get("total_linhas_retornadas", 0))
+                duracao_ms = res.get("duracao_ms", 0)
+                limite_apl = res.get("limite_aplicado", 100)
+                aviso_trunc = " • ⚠️ resultado limitado" if res.get("truncado") else ""
+                st.caption(
+                    f"🔒 Somente leitura (`read_only=True`) • "
+                    f"{total_linhas} linha(s) retornada(s) (limite {limite_apl}) • "
+                    f"{duracao_ms} ms{aviso_trunc}"
+                )
+                linhas = res.get("linhas") or []
+                if linhas:
+                    st.dataframe(pd.DataFrame(linhas), hide_index=True, width="stretch")
+            elif res.get("bloqueado_seguranca"):
+                st.warning(f"🛡️ Bloqueado por segurança/LGPD: {res.get('erro', 'Consulta não autorizada.')}")
+            elif res.get("erro"):
+                st.error(str(res["erro"]))
+
+
+def _renderizar_auditoria(ferramentas: list[RegistroFerramenta]) -> None:
+    if not ferramentas:
+        return
+    _renderizar_consultas_sql(ferramentas)
+    with st.expander(f"Auditoria dos cálculos ({len(ferramentas)} consulta(s) em DuckDB SQL)"):
+        for idx, item in enumerate(ferramentas, start=1):
+            st.markdown(f"**{idx}. `{item.nome}`** — argumentos: `{item.argumentos}`")
+            st.json(item.resultado)
+
+
+def _processar_pergunta(
+    pergunta: str,
+    caminho_banco: Path,
+    chave_api: str,
+    modelo: str,
+) -> None:
+    st.session_state["mensagens"].append({"role": "user", "content": pergunta})
+    with st.chat_message("user"):
+        st.markdown(pergunta)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Consultando DuckDB e preparando resposta..."):
+            try:
+                resposta = perguntar_ao_agente(
+                    pergunta=pergunta,
+                    caminho_banco=caminho_banco,
+                    config=st.session_state["config"],
+                    previous_interaction_id=st.session_state["interaction_id"],
+                    api_key=chave_api,
+                    modelo=modelo,
+                )
+            except Exception as exc:
+                msg_erro = (
+                    f"Não foi possível concluir a consulta: **{exc}**\n\n"
+                    "Verifique a chave `GEMINI_API_KEY` em **Painel & Configurações → IA** "
+                    "e a conexão com a internet."
+                )
+                st.error(msg_erro)
+                st.session_state["mensagens"].append({"role": "assistant", "content": msg_erro})
+                return
+
+        st.session_state["interaction_id"] = resposta.interaction_id
+        st.markdown(resposta.texto)
+        if resposta.graficos:
+            _renderizar_graficos(resposta.graficos)
+        _renderizar_auditoria(resposta.ferramentas_usadas)
+
+        st.session_state["mensagens"].append(
+            {
+                "role": "assistant",
+                "content": resposta.texto,
+                "graficos": resposta.graficos,
+                "ferramentas": resposta.ferramentas_usadas,
+            }
+        )
+
+
+def _renderizar_view_chatbot() -> None:
+    """View 1: Interface focada de chatbot analítico em largura total."""
+    resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
+    banco_ativo_str: str | None = st.session_state["banco_ativo"]
+    caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
+    chave_api = _obter_chave_api()
+    modelo = st.session_state["modelo_escolhido"]
+
+    st.title("💬 Assistente de Produção & Faturamento")
+    st.caption(
+        "Cálculos determinísticos em **DuckDB SQL** + gráficos interativos + Gemini API. "
+        "🔒 **LGPD:** a IA consulta apenas `vw_fechamento_enriquecido` (zero dados pessoais de moradores)."
+    )
+
+    if caminho_banco is None or resumo is None:
+        st.info(
+            "O banco DuckDB de 3 tabelas ainda não foi construído. "
+            "Clique abaixo para configurar e importar suas planilhas no **Painel & Configurações**."
+        )
+        if st.button("⚙️ Abrir Painel & Configurações", type="primary"):
+            st.session_state["view_ativa"] = VIEW_PAINEL
+            st.rerun()
+        return
+
+    ciclo_exemplo = resumo["ciclos"][-1] if resumo["ciclos"] else "último ciclo"
+    sugestoes = [
+        f"Quantos operadores trabalharam no ciclo {ciclo_exemplo}?",
+        f"Qual foi o faturamento total no ciclo {ciclo_exemplo}?",
+        f"Gere um gráfico de desempenho vs meta no ciclo {ciclo_exemplo}",
+        "Gere um gráfico de faturamento por ciclo",
+    ]
+
+    with st.container():
+        cols = st.columns(len(sugestoes))
+        for col, texto_sugestao in zip(cols, sugestoes):
+            if col.button(texto_sugestao, width="stretch"):
+                st.session_state["pergunta_rapida"] = texto_sugestao
+
+    for msg in st.session_state["mensagens"]:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                if msg.get("graficos"):
+                    _renderizar_graficos(msg["graficos"])
+                if msg.get("ferramentas"):
+                    _renderizar_auditoria(msg["ferramentas"])
+
+    pergunta_usuario = st.chat_input(
+        "Pergunte sobre operadores, OS, metas, faturamento, CAPEX/OPEX, colaborador específico, cidade, ticket médio ou peça um gráfico..."
+    )
+    if not pergunta_usuario and st.session_state["pergunta_rapida"]:
+        pergunta_usuario = st.session_state["pergunta_rapida"]
+        st.session_state["pergunta_rapida"] = None
+
+    if pergunta_usuario:
+        _processar_pergunta(pergunta_usuario, caminho_banco, chave_api, modelo)
+
+
+# -----------------------------------------------------------------------------
+# View 2 — Painel & Configurações (Largura total, organizado em abas)
+# -----------------------------------------------------------------------------
+def _renderizar_aba_banco(
+    caminho_banco: Path | None,
+    resumo: dict[str, Any] | None,
+    metadados: dict[str, Any] | None,
+    pendencias: dict[str, Any] | None,
+) -> None:
+    banco_pronto = caminho_banco is not None and resumo is not None
+
+    if banco_pronto and metadados is not None:
+        st.success(
+            f"Conectado a `{BANCO_PADRAO_PATH.name}` ({metadados['tamanho_banco_mb']} MB) • "
+            f"Fechamento: `{metadados['arquivo_origem']}` (abas: `{metadados['abas_fechamento']}`) • "
+            f"Última carga: `{metadados['importado_em']}`"
+        )
+    else:
+        st.warning("Nenhum banco DuckDB de 3 tabelas encontrado ainda. Use **Reconstruir Banco** abaixo.")
+
+    col_c1, col_c2, col_c3 = st.columns(3)
+
+    with col_c1:
+        with st.container(border=True):
+            st.subheader("➕ Adicionar Novo Ciclo")
+            st.caption(
+                "Importa um novo ciclo (`.xlsx` ou `.csv`) preservando o histórico "
+                "e cruzando automaticamente com `equipes` e `servicos_valores`."
+            )
+            arq_ciclo = st.file_uploader(
+                "Upload do novo ciclo (.xlsx / .csv)",
+                type=["xlsx", "csv"],
+                key="upload_novo_ciclo",
+            )
+            caminho_ciclo = st.text_input(
+                "Ou caminho local do arquivo",
+                placeholder=r"Ex.: C:\...\ciclo_11.xlsx",
+                key="path_novo_ciclo",
+            )
+            if st.button(
+                "Adicionar / Atualizar ciclo",
+                width="stretch",
+                type="primary",
+                disabled=not banco_pronto,
+            ):
+                fonte = (
+                    BytesIO(arq_ciclo.getvalue())
+                    if arq_ciclo
+                    else caminho_ciclo.strip().strip('"').strip("'")
+                )
+                if not fonte:
+                    st.warning("Envie um arquivo ou informe o caminho local.")
+                else:
+                    with st.spinner("Inserindo novo ciclo no DuckDB..."):
+                        try:
+                            info = adicionar_ou_atualizar_ciclo_fechamento(
+                                fonte,
+                                caminho_banco=BANCO_PADRAO_PATH,
+                                nome_arquivo=arq_ciclo.name if arq_ciclo else None,
+                            )
+                        except Exception as exc:
+                            st.error(f"Erro ao carregar ciclo: {exc}")
+                        else:
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _resetar_contexto_ia()
+                            st.success(
+                                f"Ciclo(s) {info['ciclos_carregados']} carregado(s) em "
+                                f"**{info['duracao_segundos']}s** "
+                                f"({_formatar_inteiro(info['linhas_inseridas'])} linhas)!"
+                            )
+                            st.rerun()
+
+    with col_c2:
+        with st.container(border=True):
+            st.subheader("👥 Atualizar Equipes (TOA)")
+            st.caption(
+                "Atualiza a tabela `equipes` lendo a aba `'Códigos TOA'` de `Valores__Igua.xlsx` "
+                "(ignora FTE sem código e coluna `META`)."
+            )
+            arq_eq = st.file_uploader(
+                "Upload da planilha de equipes (.xlsx)",
+                type=["xlsx"],
+                key="upload_equipes_toa",
+            )
+            padrao_val = (
+                str(RAIZ_PROJETO / "Valores__Igua.xlsx")
+                if (RAIZ_PROJETO / "Valores__Igua.xlsx").exists()
+                else ""
+            )
+            caminho_eq = st.text_input(
+                "Ou caminho local de Valores__Igua.xlsx",
+                value=padrao_val,
+                key="path_equipes_toa",
+            )
+            if st.button(
+                "Atualizar tabela equipes",
+                width="stretch",
+                disabled=not banco_pronto,
+            ):
+                fonte = (
+                    BytesIO(arq_eq.getvalue())
+                    if arq_eq
+                    else caminho_eq.strip().strip('"').strip("'")
+                )
+                if not fonte:
+                    st.warning("Informe o arquivo de equipes.")
+                else:
+                    with st.spinner("Atualizando `equipes` a partir de 'Códigos TOA'..."):
+                        try:
+                            info = atualizar_equipes_banco(
+                                fonte,
+                                caminho_banco=BANCO_PADRAO_PATH,
+                                nome_arquivo=arq_eq.name if arq_eq else None,
+                            )
+                        except Exception as exc:
+                            st.error(f"Erro ao atualizar equipes: {exc}")
+                        else:
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _resetar_contexto_ia()
+                            st.success(
+                                f"{info['total_equipes']} equipes atualizadas em {info['duracao_segundos']}s!"
+                            )
+                            st.rerun()
+
+    with col_c3:
+        with st.container(border=True):
+            st.subheader("🔄 Reconstruir Banco")
+            st.caption(
+                "Derruba e recria `producao_corte.duckdb` do zero aplicando "
+                "`migrations/001_schema_inicial.sql`."
+            )
+            padrao_bf = (
+                str(RAIZ_PROJETO / "base_fechamento.xlsx")
+                if (RAIZ_PROJETO / "base_fechamento.xlsx").exists()
+                else ""
+            )
+            padrao_vi = (
+                str(RAIZ_PROJETO / "Valores__Igua.xlsx")
+                if (RAIZ_PROJETO / "Valores__Igua.xlsx").exists()
+                else ""
+            )
+            cam_bf = st.text_input("Base de fechamento (.xlsx)", value=padrao_bf, key="reconst_bf")
+            cam_vi = st.text_input(
+                "Planilha de equipes — aba 'Códigos TOA' (.xlsx)",
+                value=padrao_vi,
+                key="reconst_vi",
+            )
+            if st.button("Reconstruir banco completo", width="stretch", type="primary"):
+                bf_limpo = cam_bf.strip().strip('"').strip("'")
+                vi_limpo = cam_vi.strip().strip('"').strip("'")
+                if not bf_limpo:
+                    st.warning("Informe o caminho de `base_fechamento.xlsx`.")
+                else:
+                    with st.spinner("Executando migration 001 e reconstruindo as 3 tabelas..."):
+                        try:
+                            info = reconstruir_banco_completo(
+                                bf_limpo,
+                                fonte_equipes=vi_limpo or None,
+                                caminho_banco=BANCO_PADRAO_PATH,
+                            )
+                        except Exception as exc:
+                            st.error(f"Erro ao reconstruir banco: {exc}")
+                        else:
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _resetar_contexto_ia()
+                            st.success(
+                                f"Banco reconstruído em **{info['duracao_segundos']}s** "
+                                f"({info['tamanho_banco_mb']} MB | "
+                                f"{_formatar_inteiro(info['total_linhas_fechamento'])} linhas)!"
+                            )
+                            st.rerun()
+
+    if banco_pronto and resumo is not None:
+        st.divider()
+        col_det1, col_det2 = st.columns(2)
+        with col_det1:
+            st.markdown("#### Ciclos carregados (ordem cronológica)")
+            df_ciclos = pd.DataFrame({"Ciclo": resumo["ciclos"]})
+            st.dataframe(df_ciclos, hide_index=True, width="stretch")
+
+            if pendencias and (
+                pendencias["total_equipes_sem_cadastro"] > 0
+                or pendencias["total_servicos_sem_valor"] > 0
+            ):
+                st.warning(
+                    f"**Pendências de cadastro:** "
+                    f"{pendencias['total_equipes_sem_cadastro']} código(s) de equipe sem cadastro em `'Códigos TOA'` | "
+                    f"{pendencias['total_servicos_sem_valor']} serviço(s) concluído(s) sem valor."
+                )
+                if pendencias["equipes_sem_cadastro"]:
+                    st.dataframe(
+                        pd.DataFrame(pendencias["equipes_sem_cadastro"]),
+                        hide_index=True,
+                        width="stretch",
+                    )
+            else:
+                st.success("Zero pendências de cadastro de equipes ou valores!")
+
+        with col_det2:
+            st.markdown("#### Distribuição por `status_atividade`")
+            df_st = pd.DataFrame(
+                [
+                    {"Status": k, "Registros": v}
+                    for k, v in resumo["status_encontrados"].items()
+                ]
+            )
+            st.dataframe(df_st, hide_index=True, width="stretch")
+
+
+def _renderizar_aba_exportacao(
+    caminho_banco: Path | None,
+    resumo: dict[str, Any] | None,
+) -> None:
+    if caminho_banco is None or resumo is None:
+        st.info("Construa o banco DuckDB na aba **Banco & Cargas** para habilitar a exportação.")
+        return
+
+    st.subheader("⬇️ Exportar Base Consolidada (`fechamento` + `equipes` + `valor_item`)")
+    st.markdown(
+        "Gera uma planilha limpa com **todas as 46 colunas originais de `fechamento`** "
+        "(com `valor_item` já preenchido automaticamente nos ciclos novos) enriquecidas com: "
+        "`colaborador`, `funcao_equipe`, `contrato_equipe`, `cidade_equipe`, **`tipo_veiculo` (Moto/Carro)** e **`meta`**."
+    )
+
+    col_f1, col_f2 = st.columns([1.4, 1])
+    with col_f1:
+        ciclos_exp = st.multiselect(
+            "Filtrar por ciclo(s) — deixe vazio para exportar todos os ciclos",
+            options=resumo["ciclos"],
+            default=[],
+            key="export_ciclos",
+        )
+        anon_lgpd = st.checkbox(
+            "Ocultar colunas pessoais de moradores (versão anonimizada LGPD)",
+            value=False,
+            help="Desmarcado = SELECT * completo (52 colunas). Marque se for compartilhar o arquivo externamente.",
+            key="export_anon_lgpd",
+        )
+    with col_f2:
+        formato_exp = st.radio(
+            "Formato de saída",
+            options=["csv", "xlsx"],
+            format_func=lambda f: (
+                "CSV (.csv — rápido ~4s, padrão Excel BR com ; e vírgula)"
+                if f == "csv"
+                else "Excel (.xlsx — nativo)"
+            ),
+            key="export_formato",
+        )
+
+    if st.button("Gerar arquivo consolidado", type="primary"):
+        with st.spinner(f"Gerando exportação consolidada em .{formato_exp}..."):
+            try:
+                exp_info = exportar_consolidado_banco(
+                    caminho_banco,
+                    formato=formato_exp,
+                    ciclos=ciclos_exp or None,
+                    anonimizar_lgpd=anon_lgpd,
+                    metas_config=st.session_state["config"]["metas"],
+                )
+            except Exception as exc:
+                st.error(f"Erro ao exportar: {exc}")
+            else:
+                st.session_state["exportacao_pronta"] = exp_info
+
+    exp_pronta = st.session_state.get("exportacao_pronta")
+    if exp_pronta is not None:
+        st.divider()
+        st.success(
+            f"Arquivo gerado em **{exp_pronta['duracao_segundos']}s** — "
+            f"**{_formatar_inteiro(exp_pronta['total_linhas'])} linhas × {exp_pronta['total_colunas']} colunas** "
+            f"({exp_pronta['tamanho_mb']} MB)"
+        )
+        st.download_button(
+            label=f"⬇️ Baixar {exp_pronta['nome_arquivo']}",
+            data=exp_pronta["bytes"],
+            file_name=exp_pronta["nome_arquivo"],
+            mime=exp_pronta["mime"],
+            type="primary",
+        )
+
+
+def _renderizar_aba_metas() -> None:
+    config_atual: dict[str, Any] = st.session_state["config"]
+
+    st.subheader("🎯 Metas por Tipo de Veículo e Critério de Contagem")
+    st.caption("As alterações são salvas localmente em `config.json` e aplicadas imediatamente nas consultas do bot.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        meta_moto = st.number_input(
+            "Meta Moto (OS concluídas por ciclo)",
+            min_value=0,
+            max_value=100000,
+            step=10,
+            value=int(config_atual["metas"]["Moto"]),
+        )
+    with col2:
+        meta_carro = st.number_input(
+            "Meta Carro (OS concluídas por ciclo)",
+            min_value=0,
+            max_value=100000,
+            step=5,
+            value=int(config_atual["metas"]["Carro"]),
+        )
+
+    rotulos_modo = {
+        MODO_CONTAGEM_UNICA: "OS únicas por ciclo (desduplicar `ordem_servico`)",
+        MODO_CONTAGEM_LINHAS: "Todas as linhas concluídas (sem desduplicar)",
+    }
+    modo_atual = config_atual.get("modo_contagem_os", MODO_CONTAGEM_UNICA)
+    modo_escolhido = st.radio(
+        "Critério de contagem para status `Concluído`",
+        options=[MODO_CONTAGEM_UNICA, MODO_CONTAGEM_LINHAS],
+        index=0 if modo_atual == MODO_CONTAGEM_UNICA else 1,
+        format_func=lambda k: rotulos_modo[k],
+    )
+
+    if st.button("Salvar metas e regras", type="primary"):
+        nova_config = dict(config_atual)
+        nova_config["metas"] = {"Moto": int(meta_moto), "Carro": int(meta_carro)}
+        nova_config["modo_contagem_os"] = modo_escolhido
+        st.session_state["config"] = salvar_config(nova_config)
+        st.session_state["exportacao_pronta"] = None
+        _resetar_contexto_ia()
+        st.success("Metas e regras salvas com sucesso em `config.json`!")
+
+
+def _renderizar_aba_precos_e_veiculos(
+    caminho_banco: Path | None,
+    resumo: dict[str, Any] | None,
+) -> None:
+    if caminho_banco is None or resumo is None:
+        st.info("Construa o banco DuckDB na aba **Banco & Cargas** para visualizar preços e equipes.")
+        return
+
+    config_atual: dict[str, Any] = st.session_state["config"]
+    sub_precos, sub_veiculos = st.tabs(["💰 Tabela de Preços (`servicos_valores`)", "🏍️ Equipes & Veículos (`equipes`)"])
+
+    with sub_precos:
+        st.caption(
+            "Valores unitários sem duplicidades extraídos da base de fechamento. "
+            "Qualquer ajuste aqui é gravado no DuckDB e aplicado automaticamente aos próximos ciclos sem `Valor Item`."
+        )
+        lista_sv = listar_servicos_valores_banco(caminho_banco)
+        if not lista_sv:
+            st.info("Nenhum serviço cadastrado.")
+        else:
+            filtro_sv = st.text_input(
+                "Filtrar serviço por código ou descrição",
+                placeholder="Ex.: 513902 ou RELIGAÇÃO",
+                key="filtro_servicos_editor",
+            ).strip().casefold()
+
+            filtrados = [
+                s for s in lista_sv
+                if not filtro_sv or filtro_sv in s["descricao_servico"].casefold()
+            ]
+            df_sv = pd.DataFrame(filtrados)[
+                [
+                    "codigo_servico",
+                    "descricao_servico",
+                    "tipo_atividade_ref",
+                    "valor_concluido",
+                    "valor_nao_concluido",
+                    "possui_valor_variavel",
+                    "descricao_servico_norm",
+                ]
+            ]
+            df_sv_edit = st.data_editor(
+                df_sv.drop(columns=["descricao_servico_norm"]),
+                hide_index=True,
+                width="stretch",
+                height=420,
+                disabled=["codigo_servico", "descricao_servico", "tipo_atividade_ref", "possui_valor_variavel"],
+                column_config={
+                    "codigo_servico": st.column_config.TextColumn("Código", width="small"),
+                    "descricao_servico": st.column_config.TextColumn("Descrição do Serviço", width="large"),
+                    "tipo_atividade_ref": st.column_config.TextColumn("Tipo Atividade", width="medium"),
+                    "valor_concluido": st.column_config.NumberColumn("Concluído (R$)", format="%.2f", min_value=0.0),
+                    "valor_nao_concluido": st.column_config.NumberColumn("Não Concl. (R$)", format="%.2f", min_value=0.0),
+                    "possui_valor_variavel": st.column_config.CheckboxColumn("Valor variável?"),
+                },
+                key="editor_servicos_valores",
+            )
+            if st.button("Salvar alterações de preços no DuckDB", type="primary"):
+                registros_upd = [
+                    {
+                        "descricao_servico_norm": df_sv.iloc[idx_row]["descricao_servico_norm"],
+                        "valor_concluido": linha["valor_concluido"],
+                        "valor_nao_concluido": linha["valor_nao_concluido"],
+                    }
+                    for idx_row, linha in df_sv_edit.iterrows()
+                ]
+                qtd_upd = atualizar_valores_servicos_banco(registros_upd, caminho_banco=caminho_banco)
+                _recarregar_resumo_banco(caminho_banco)
+                _resetar_contexto_ia()
+                st.success(f"{qtd_upd} serviço(s) atualizados no DuckDB!")
+
+    with sub_veiculos:
+        st.caption(
+            "Os veículos (`Moto` / `Carro`) já vêm automaticamente da aba `'Códigos TOA'` na tabela `equipes`. "
+            "Use esta tela para consultar o cadastro ou sobrescrever manualmente alguma equipe."
+        )
+        equipes_lista = listar_equipes_banco(caminho_banco)
+        equipes_cad = {e["colaborador"]: e for e in equipes_lista}
+        mapa_atual: dict[str, str] = config_atual.get("mapa_veiculos", {})
+
+        df_veiculos = pd.DataFrame(
+            [
+                {
+                    "Código": equipes_cad[eq]["codigo_equipe_original"] if eq in equipes_cad else "—",
+                    "Equipe / Colaborador": eq,
+                    "Contrato": equipes_cad[eq]["contrato"] if eq in equipes_cad else "—",
+                    "Cidade": equipes_cad[eq]["cidade"] if eq in equipes_cad else "—",
+                    "Veículo": mapa_atual.get(
+                        eq,
+                        equipes_cad[eq]["tipo_veiculo"] if eq in equipes_cad else VEICULO_PADRAO,
+                    ),
+                }
+                for eq in resumo["equipes"]
+            ]
+        )
+        df_editado = st.data_editor(
+            df_veiculos,
+            hide_index=True,
+            width="stretch",
+            height=420,
+            disabled=["Código", "Equipe / Colaborador", "Contrato", "Cidade"],
+            column_config={
+                "Veículo": st.column_config.SelectboxColumn(
+                    "Veículo",
+                    options=["Moto", "Carro"],
+                    required=True,
+                ),
+            },
+            key="editor_veiculos",
+        )
+        if st.button("Salvar sobrescritas de veículos", type="primary"):
+            novo_mapa = {}
+            for _, linha in df_editado.iterrows():
+                nome = str(linha["Equipe / Colaborador"]).strip()
+                veic_sel = str(linha["Veículo"])
+                veic_padrao_eq = (
+                    equipes_cad[nome]["tipo_veiculo"] if nome in equipes_cad else VEICULO_PADRAO
+                )
+                if veic_sel != veic_padrao_eq:
+                    novo_mapa[nome] = veic_sel
+            nova_config = dict(st.session_state["config"])
+            nova_config["mapa_veiculos"] = novo_mapa
+            st.session_state["config"] = salvar_config(nova_config)
+            _resetar_contexto_ia()
+            st.success("Sobrescritas de veículos salvas em `config.json`!")
+
+
+def _renderizar_aba_ia() -> None:
+    st.subheader("🤖 Configuração da Inteligência Artificial (Gemini)")
+    chave_env = (os.getenv("GEMINI_API_KEY") or "").strip()
+
+    if chave_env:
+        st.success("✅ `GEMINI_API_KEY` carregada automaticamente do arquivo `.env`.")
+    else:
+        nova_chave = st.text_input(
+            "Chave GEMINI_API_KEY (válida apenas nesta sessão)",
+            value=st.session_state.get("chave_api_sessao", ""),
+            type="password",
+            help="A chave digitada aqui não é salva em disco. Para uso permanente, configure no arquivo `.env`.",
+        ).strip()
+        st.session_state["chave_api_sessao"] = nova_chave
+
+    modelo_atual = st.session_state["modelo_escolhido"]
+    opcoes_modelo = list(MODELOS_SUGERIDOS)
+    if modelo_atual not in opcoes_modelo:
+        opcoes_modelo.insert(0, modelo_atual)
+
+    modelo_selecionado = st.selectbox(
+        "Modelo Gemini ativo",
+        options=opcoes_modelo,
+        index=opcoes_modelo.index(modelo_atual),
+    )
+    st.session_state["modelo_escolhido"] = modelo_selecionado
+
+    st.divider()
+    if st.button("🗑️ Limpar histórico da conversa do Chatbot"):
+        st.session_state["mensagens"] = []
+        _resetar_contexto_ia()
+        st.success("Histórico de conversa limpo!")
+
+
+def _renderizar_view_painel() -> None:
+    """View 2: Central completa de indicadores, banco, exportação, metas, preços e IA."""
+    resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
+    metadados: dict[str, Any] | None = st.session_state["metadados_banco"]
+    pendencias: dict[str, Any] | None = st.session_state["pendencias_banco"]
+    banco_ativo_str: str | None = st.session_state["banco_ativo"]
+    caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
+
+    st.title("⚙️ Painel & Configurações")
+    st.caption("Gestão do banco DuckDB em 3 tabelas, exportação consolidada, metas, tabela de preços e IA.")
+
+    if resumo is not None:
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("Linhas Fechamento", _formatar_inteiro(resumo["total_linhas"]))
+        k2.metric("Faturamento Base", _formatar_brl(resumo["valor_total_base"]))
+        k3.metric("Equipes (TOA)", _formatar_inteiro(resumo["total_equipes_cadastradas_sheets"]))
+        k4.metric("Serviços / Valores", _formatar_inteiro(resumo["total_servicos_valores"]))
+        k5.metric("Casamento Equipes", f"{resumo['taxa_casamento_equipes_pct']:.1f}%")
+
+    tab_banco, tab_exp, tab_metas, tab_precos, tab_ia = st.tabs(
+        [
+            "🗄️ Banco & Cargas",
+            "⬇️ Exportação",
+            "🎯 Metas & Regras",
+            "💰 Preços & Veículos",
+            "🤖 Inteligência Artificial",
+        ]
+    )
+
+    with tab_banco:
+        _renderizar_aba_banco(caminho_banco, resumo, metadados, pendencias)
+    with tab_exp:
+        _renderizar_aba_exportacao(caminho_banco, resumo)
+    with tab_metas:
+        _renderizar_aba_metas()
+    with tab_precos:
+        _renderizar_aba_precos_e_veiculos(caminho_banco, resumo)
+    with tab_ia:
+        _renderizar_aba_ia()
+
+
+def main() -> None:
+    _inicializar_estado()
+    view_ativa = _renderizar_sidebar()
+
+    if view_ativa == VIEW_CHAT:
+        _renderizar_view_chatbot()
+    else:
+        _renderizar_view_painel()
+
+
+if __name__ == "__main__":
+    main()
