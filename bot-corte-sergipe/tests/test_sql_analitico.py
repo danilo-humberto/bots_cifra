@@ -598,12 +598,14 @@ def test_agente_mantem_ferramentas_deterministicas_e_adiciona_consultar_sql_anal
         "consultar_pendencias_cadastro",
         "consultar_tempos_e_sla",
         "consultar_ritmo_diario_equipes",
+        "comparar_ciclos",
         "gerar_grafico",
+        "gerar_grafico_dinamico",
     ]
     for nome in esperadas_deterministicas:
         assert nome in nomes
     assert "consultar_sql_analitico" in nomes
-    assert len(nomes) == 11
+    assert len(nomes) == 13
 
 
 def test_agente_executa_consultar_sql_analitico_bloqueia_lgpd_e_retorna_auditoria(
