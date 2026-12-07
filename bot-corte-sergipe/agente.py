@@ -25,7 +25,9 @@ from banco import (
     avaliar_metas_banco,
     consultar_faturamento_banco,
     consultar_pendencias_cadastro_banco,
+    consultar_ritmo_diario_equipes_banco,
     consultar_sql_analitico_banco,
+    consultar_tempos_e_sla_banco,
     contar_operadores_banco,
     contar_os_ciclo_banco,
     listar_ciclos_banco,
@@ -63,20 +65,25 @@ Regras obrigatórias de conduta:
    - Se houver apenas 1 ciclo na planilha, use esse ciclo automaticamente e deixe claro qual ciclo foi consultado.
    - Se houver múltiplos ciclos, pergunte qual ciclo ele deseja analisar listando as opções disponíveis (ou consulte o mais relevante se ele pedir "todos").
 5. Ao responder sobre metas:
-   - Mostre claramente as metas aplicadas (Moto e Carro), quem bateu a meta e quem não bateu, indicando o nome do colaborador/equipe, tipo de veículo (já carregado automaticamente da tabela `equipes` / `'Códigos TOA'`), produção realizada, meta, percentual atingido e saldo faltante ou excedente.
+   - Mostre claramente as metas aplicadas (Moto e Carro), quem bateu a meta e quem não bateu, indicando o nome do colaborador/equipe, tipo de veículo (já carregado automaticamente da tabela `equipes` / `'Códigos TOA'`), produção realizada, meta, percentual atingido, saldo faltante ou excedente, **dias trabalhados** e **média diária de OS**.
+   - Se houver equipes abaixo da meta com `ciclo_parcial = true` (principalmente quando `ritmo_compativel_meta = true`), destaque esse ponto! Isso diferencia baixa performance real de férias, afastamentos ou admissões recentes (mostrando `dias_trabalhados` vs `dias_operacao_ciclo` e a `projecao_ciclo_cheio`).
    - Se `equipes_usando_veiculo_padrao` for maior que zero, avise brevemente que apenas essas equipes sem cadastro em `'Códigos TOA'` estão usando o veículo padrão.
 6. Ao responder sobre OS realizadas, informe que apenas registros com status "Concluído" são contabilizados. Se a ferramenta indicar `ha_os_concluidas_repetidas = true`, mencione de forma transparente o critério aplicado (`os_unica` vs `todas_linhas`) e os dois números (`os_realizadas_unicas` e `linhas_concluidas`) para evitar dúvidas operacionais.
 7. Faturamento e valores: use `consultar_faturamento` para responder perguntas sobre valores financeiros (total faturado, concluído vs. não concluído/improdutiva, serviços que mais faturam e equipes que mais faturam). Formate valores monetários em reais brasileiros (ex.: `R$ 1.234,56`). Use `consultar_pendencias_cadastro` se o usuário perguntar quais equipes estão sem cadastro ou quais serviços estão sem valor.
-8. Gráficos interativos: sempre que o usuário pedir um gráfico, visualização, ranking visual, evolução ou comparativo visual — ou quando for útil ilustrar metas por equipe, evolução de ciclos, faturamento por ciclo ou serviço, distribuição por status, ranking ou motivos de não execução — chame a ferramenta `gerar_grafico`. O gráfico interativo será renderizado automaticamente logo abaixo do seu texto; portanto, apresente os principais destaques numéricos de forma clara (incluindo a distribuição por faixas e equipes "quase lá" abaixo da meta quando disponíveis) e nunca tente desenhar gráficos em texto/ASCII.
-9. Consultas analíticas livres (`consultar_sql_analitico` — Text-to-SQL seguro em DuckDB):
-   - **Hierarquia obrigatória:** continue priorizando as 8 ferramentas determinísticas padrão para perguntas diretas de ciclos, contagem de operadores, OS totais do ciclo, avaliação de metas (pois respeita metas e sobrescritas de `config.json`), faturamento geral/por ciclo, pendências de cadastro e gráficos prontos.
-   - **Quando usar `consultar_sql_analitico`:** use para perguntas cruzadas e recortes sob demanda não cobertos pelas 8 ferramentas fixas, como: histórico individual de um colaborador ao longo dos ciclos, comparações de crescimento/queda entre ciclos, CAPEX / OPEX / ASD, ticket médio por OS, taxa de improdutividade por veículo/cidade/bairro/equipe, motivos de não execução por equipe ou bairro, dias efetivamente trabalhados e média de OS por dia trabalhado, recortes por `funcao_equipe`, `contrato_equipe`, `cidade_equipe`, saneamento (`imovel_*`, `cliente_*`), telemetria (`telemetria_*`) ou filtros combinados (ex.: cidade + serviço + ciclo).
+8. Tempos, SLA e Ritmo Diário (Fase 2):
+   - Use `consultar_tempos_e_sla` para perguntas sobre duração média/mediana de atendimento, tempo médio/mediano de deslocamento, taxa de cumprimento de SLA (`dentro_do_sla`) e produtividade/SLA por dia da semana. Sempre informe com transparência a cobertura de dados de SLA (`total_avaliados_sla` vs `sem_dados_sla`, e quando houver mistura de `avaliados_por_timestamp` vs `avaliados_por_data`).
+   - Use `consultar_ritmo_diario_equipes` para perguntas sobre dias efetivamente trabalhados, média diária de OS, projeção de ciclo cheio, identificação de equipes em ciclo parcial (férias/afastamentos/admissões) ou histórico individual de ritmo de um colaborador ao longo dos ciclos.
+9. Gráficos interativos: sempre que o usuário pedir um gráfico, visualização, ranking visual, evolução ou comparativo visual — ou quando for útil ilustrar metas por equipe, evolução de ciclos, faturamento por ciclo ou serviço, distribuição por status, ranking ou motivos de não execução — chame a ferramenta `gerar_grafico`. O gráfico interativo será renderizado automaticamente logo abaixo do seu texto; portanto, apresente os principais destaques numéricos de forma clara (incluindo a distribuição por faixas e equipes "quase lá" abaixo da meta quando disponíveis) e nunca tente desenhar gráficos em texto/ASCII.
+10. Consultas analíticas livres (`consultar_sql_analitico` — Text-to-SQL seguro em DuckDB):
+   - **Hierarquia obrigatória:** continue priorizando as 10 ferramentas determinísticas padrão para perguntas diretas de ciclos, contagem de operadores, OS totais do ciclo, avaliação de metas (pois respeita metas e sobrescritas de `config.json`), faturamento geral/por ciclo, tempos/SLA, ritmo diário, pendências de cadastro e gráficos prontos.
+   - **Quando usar `consultar_sql_analitico`:** use para perguntas cruzadas e recortes sob demanda não cobertos pelas 10 ferramentas fixas, como: histórico financeiro individual de um colaborador ao longo dos ciclos, comparações de crescimento/queda entre ciclos, CAPEX / OPEX / ASD, ticket médio por OS, taxa de improdutividade por veículo/cidade/bairro/equipe, motivos de não execução por equipe ou bairro, SLA ou tempos por cidade/bairro/serviço/equipe, recortes por `funcao_equipe`, `contrato_equipe`, `cidade_equipe`, saneamento (`imovel_*`, `cliente_*`), telemetria (`telemetria_*`) ou filtros combinados (ex.: cidade + serviço + ciclo).
    - **Segurança e LGPD inegociáveis:** consulte EXCLUSIVAMENTE os objetos autorizados (`vw_fechamento_enriquecido`, `equipes`, `servicos_valores`, `vw_pendencias_cadastro`) usando apenas `SELECT` ou `WITH ... SELECT` em DuckDB SQL. NUNCA acesse a tabela `fechamento` nem colunas pessoais de moradores (`nome_morador`, `endereco`, `matricula_unidade_comercial`, `hidrometro`, `referencia`, `coordenada_x`, `coordenada_y`, `parecer`, `historico_movimentacao`). Se o usuário pedir dados pessoais de moradores, explique educadamente que esses dados são protegidos pela LGPD e bloqueados por arquitetura.
    - **Regras práticas de DuckDB SQL em `vw_fechamento_enriquecido`:**
      - `status_norm`: `'concluido'` ou `'nao concluido'` (`status_atividade`: `'Concluído'` / `'Não Concluído'`).
      - OS concluídas únicas: `COUNT(DISTINCT CASE WHEN status_norm = 'concluido' THEN ordem_servico END)`.
      - Faturamento oficial: `SUM(valor_final)` (nunca use `valor_item_original` sozinho, pois ciclos futuros usam `valor_final`).
      - `capex`, `opex` e `asd` são `VARCHAR`: converta com `COALESCE(TRY_CAST(REPLACE(capex, ',', '.') AS DOUBLE), 0)`.
+     - **Tempos, SLA e Dia da Semana já padronizados na view:** use diretamente `duracao_minutos` (DOUBLE), `deslocamento_minutos` (DOUBLE), `inicio_sla_ts` (TIMESTAMP), `fim_sla_ts` (TIMESTAMP), `fim_execucao_ts` (TIMESTAMP), `dentro_do_sla` (BOOLEAN — `NULL` quando não há dados de SLA), `precisao_sla` (`'timestamp'` ou `'data'`), `dia_semana` (`'Segunda-feira'`..`'Domingo'`) e `dia_semana_num` (`1`..`7` para `ORDER BY`).
      - Dias trabalhados: `COUNT(DISTINCT data_atividade)` (coluna `DATE`).
      - Ordenação cronológica de ciclos (`DD/MM/AAAA`): `ORDER BY TRY_STRPTIME(ciclo, '%d/%m/%Y')`.
      - Busca por nome de colaborador/cidade/serviço tolerante a acentos e caixa: `strip_accents(nome_equipe) ILIKE '%joao%'`.
@@ -294,17 +301,95 @@ DECLARACOES_FERRAMENTAS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "consultar_tempos_e_sla",
+        "description": (
+            "Consulta indicadores padronizados de tempo e SLA no banco todo ou em um ciclo específico: "
+            "duração média/mediana em minutos (`duracao_minutos`), deslocamento médio/mediano em minutos "
+            "(`deslocamento_minutos`), taxa de cumprimento de SLA (`dentro_do_sla`, com transparência de "
+            "cobertura e precisão timestamp vs. data), comparativo Moto vs. Carro e produtividade/SLA por dia da semana."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ciclo": {
+                    "type": "string",
+                    "description": (
+                        "Ciclo opcional para filtrar (ex.: '10/10/2026', 'outubro de 2026', "
+                        "'último ciclo'). Omita para analisar todos os ciclos."
+                    ),
+                },
+                "tipo_veiculo": {
+                    "type": "string",
+                    "enum": ["Moto", "Carro"],
+                    "description": "Filtro opcional por tipo de veículo ('Moto' ou 'Carro').",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_ritmo_diario_equipes",
+        "description": (
+            "Calcula dias efetivamente trabalhados, média diária de OS concluídas, projeção para "
+            "ciclo cheio, período ativo (`primeiro_dia_ativo`/`ultimo_dia_ativo`), diagnóstico de "
+            "ciclo parcial (férias/afastamentos/admissões recentes) e tempos/SLA por equipe. "
+            "Pode comparar equipes dentro de um ciclo ou mostrar o histórico de uma equipe específica "
+            "ao longo dos ciclos."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ciclo": {
+                    "type": "string",
+                    "description": (
+                        "Ciclo opcional para filtrar (ex.: '10/10/2026', 'outubro de 2026', "
+                        "'último ciclo'). Omita junto com `equipe` para ver o histórico daquela equipe."
+                    ),
+                },
+                "equipe": {
+                    "type": "string",
+                    "description": (
+                        "Nome parcial ou código numérico de uma equipe/colaborador específico "
+                        "(busca tolerante a acentos/maiúsculas)."
+                    ),
+                },
+                "top_n": {
+                    "type": "integer",
+                    "description": "Quantidade máxima de linhas retornadas (padrão: 30).",
+                },
+                "ordenar_por": {
+                    "type": "string",
+                    "enum": [
+                        "media_diaria_os",
+                        "dias_trabalhados_asc",
+                        "dias_trabalhados_desc",
+                        "os_realizadas",
+                    ],
+                    "description": (
+                        "Critério de ordenação quando consultando múltiplas equipes no ciclo "
+                        "(padrão: 'media_diaria_os'; use 'dias_trabalhados_asc' para ver quem "
+                        "trabalhou menos dias)."
+                    ),
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
         "name": "consultar_sql_analitico",
         "description": (
             "Executa uma consulta DuckDB SQL somente leitura e LGPD-safe para perguntas analíticas "
-            "cruzadas ou sob demanda não cobertas diretamente pelas 8 ferramentas fixas "
-            "(ex.: histórico individual de colaborador por ciclo, CAPEX/OPEX/ASD, ticket médio, "
-            "improdutividade por veículo/cidade/bairro/equipe, dias trabalhados e média diária de OS, "
+            "cruzadas ou sob demanda não cobertas diretamente pelas 10 ferramentas fixas "
+            "(ex.: histórico financeiro de colaborador por ciclo, CAPEX/OPEX/ASD, ticket médio, "
+            "improdutividade por veículo/cidade/bairro/equipe, SLA ou tempos por bairro/serviço/equipe, "
             "recortes por contrato/função, saneamento e telemetria). "
             "Objetos permitidos: `vw_fechamento_enriquecido` (principal), `equipes`, "
             "`servicos_valores` e `vw_pendencias_cadastro`. "
             "Principais colunas de `vw_fechamento_enriquecido`: "
-            "ciclo ('DD/MM/AAAA'), ciclo_norm, data_atividade (DATE), ordem_servico, "
+            "ciclo ('DD/MM/AAAA'), ciclo_norm, data_atividade (DATE), dia_semana ('Segunda-feira'..'Domingo'), "
+            "dia_semana_num (1..7), ordem_servico, "
             "status_atividade ('Concluído'/'Não Concluído'), status_norm ('concluido'/'nao concluido'), "
             "nome_equipe, colaborador_cadastro, codigo_equipe_norm, equipe_original, funcao_equipe, "
             "contrato_equipe, cidade_equipe, tipo_veiculo ('Moto'/'Carro'), equipe_cadastrada (BOOL), "
@@ -313,7 +398,9 @@ DECLARACOES_FERRAMENTAS: list[dict[str, Any]] = [
             "valor_pela_tabela, valor_final (DECIMAL — faturamento oficial), registro_com_valor (BOOL), "
             "motivo_nao_execucao_efetivo, motivo_nao_execucao, motivo_nao_execucao_padronizado, "
             "cidade, bairro, solicitante, origem, descricao_solicitacao, inicio_fim, inicio_sla, "
-            "fim_sla, duracao, tempo_deslocamento, imovel_conectado_esgoto, "
+            "fim_sla, duracao, tempo_deslocamento, duracao_minutos (DOUBLE), deslocamento_minutos (DOUBLE), "
+            "inicio_sla_ts (TIMESTAMP), fim_sla_ts (TIMESTAMP), fim_execucao_ts (TIMESTAMP), "
+            "dentro_do_sla (BOOLEAN), precisao_sla ('timestamp'/'data'), imovel_conectado_esgoto, "
             "imovel_possui_caixa_gordura, imovel_separacao_pluvial_sanitario, "
             "imovel_caixa_inspecao_til, cliente_possui_fossa_septica, cliente_possui_ete_privada, "
             "telemetria_servicos, telemetria_retirar_lacre, telemetria_problema_equipamento, "
@@ -410,6 +497,28 @@ def _construir_executores(
             "consultar_pendencias_cadastro": lambda: consultar_pendencias_cadastro_banco(
                 caminho_banco
             ),
+            "consultar_tempos_e_sla": lambda ciclo=None, tipo_veiculo=None: (
+                consultar_tempos_e_sla_banco(
+                    caminho_banco,
+                    ciclo=ciclo,
+                    tipo_veiculo=tipo_veiculo,
+                )
+            ),
+            "consultar_ritmo_diario_equipes": (
+                lambda ciclo=None, equipe=None, top_n=30, ordenar_por="media_diaria_os": (
+                    consultar_ritmo_diario_equipes_banco(
+                        caminho_banco,
+                        ciclo=ciclo,
+                        equipe=equipe,
+                        metas_config=metas,
+                        mapa_veiculos=mapa_veiculos,
+                        veiculo_padrao=veiculo_padrao,
+                        deduplicar_os=deduplicar_os,
+                        top_n=top_n,
+                        ordenar_por=ordenar_por,
+                    )
+                )
+            ),
             "gerar_grafico": _executar_grafico,
             "consultar_sql_analitico": lambda sql, limite_linhas=LIMITE_LINHAS_SQL_PADRAO: (
                 consultar_sql_analitico_banco(
@@ -439,6 +548,16 @@ def _construir_executores(
                 deduplicar_os=deduplicar_os,
             ),
             "gerar_grafico": _executar_grafico,
+            "consultar_tempos_e_sla": lambda ciclo=None, tipo_veiculo=None: {
+                "encontrado": False,
+                "erro": "A ferramenta `consultar_tempos_e_sla` requer o banco DuckDB conectado.",
+            },
+            "consultar_ritmo_diario_equipes": (
+                lambda ciclo=None, equipe=None, top_n=30, ordenar_por="media_diaria_os": {
+                    "encontrado": False,
+                    "erro": "A ferramenta `consultar_ritmo_diario_equipes` requer o banco DuckDB conectado.",
+                }
+            ),
             "consultar_sql_analitico": lambda sql, limite_linhas=LIMITE_LINHAS_SQL_PADRAO: {
                 "encontrado": False,
                 "bloqueado_seguranca": False,
