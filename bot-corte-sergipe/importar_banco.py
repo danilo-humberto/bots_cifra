@@ -20,6 +20,7 @@ from pathlib import Path
 from banco import (
     BANCO_PADRAO_PATH,
     adicionar_ou_atualizar_ciclo_fechamento,
+    aplicar_migrations_banco,
     atualizar_equipes_banco,
     reconstruir_banco_completo,
 )
@@ -65,6 +66,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Atualiza apenas a tabela `equipes` a partir deste arquivo.",
     )
     parser.add_argument(
+        "--migrar",
+        action="store_true",
+        help="Aplica todas as migrations pendentes (`migrations/*.sql`) no banco existente sem apagar dados.",
+    )
+    parser.add_argument(
         "--saida",
         default=str(BANCO_PADRAO_PATH),
         help=f"Caminho do arquivo .duckdb (padrão: {BANCO_PADRAO_PATH.name}).",
@@ -101,9 +107,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - Tempo            : {info['duracao_segundos']}s")
             return 0
 
+        if args.migrar:
+            print(f"[Migrations] Verificando migrations pendentes em '{destino}'...")
+            aplicadas = aplicar_migrations_banco(destino)
+            if aplicadas:
+                print(f"Migrations aplicadas com sucesso: {', '.join(aplicadas)}")
+            else:
+                print("Nenhuma migration pendente — banco já está atualizado.")
+            return 0
+
         if not args.fechamento:
             parser.error(
-                "Informe --fechamento (reconstrução completa), --adicionar-ciclo ou --atualizar-equipes."
+                "Informe --fechamento (reconstrução completa), --adicionar-ciclo, --atualizar-equipes ou --migrar."
             )
 
         arq_fech = Path(args.fechamento.strip().strip('"').strip("'")).expanduser()
@@ -115,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[1/3] Lendo fechamento de '{arq_fech}'...")
         if arq_eq:
             print(f"[2/3] Lendo equipes de '{arq_eq}' (aba '{args.aba_equipes}')...")
-        print(f"[3/3] Aplicando migration 001 e construindo '{destino}'...")
+        print(f"[3/3] Aplicando migrations (001 + 002) e construindo '{destino}'...")
 
         info = reconstruir_banco_completo(
             arq_fech,

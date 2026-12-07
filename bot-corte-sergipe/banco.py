@@ -62,7 +62,9 @@ from dados import (
 
 RAIZ_PROJETO: Path = Path(__file__).resolve().parent
 BANCO_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_corte.duckdb"
-MIGRATION_001_PATH: Path = RAIZ_PROJETO / "migrations" / "001_schema_inicial.sql"
+MIGRATIONS_DIR: Path = RAIZ_PROJETO / "migrations"
+MIGRATION_001_PATH: Path = MIGRATIONS_DIR / "001_schema_inicial.sql"
+MIGRATION_002_PATH: Path = MIGRATIONS_DIR / "002_tempos_e_sla.sql"
 
 TABELA_FECHAMENTO: str = "fechamento"
 TABELA_EQUIPES: str = "equipes"
@@ -490,10 +492,75 @@ def _usar_conexao(
         con.close()
 
 
+def _listar_arquivos_migration() -> list[Path]:
+    """Retorna os arquivos `.sql` da pasta `migrations/` em ordem crescente de versão."""
+    if not MIGRATIONS_DIR.exists():
+        return [MIGRATION_001_PATH] if MIGRATION_001_PATH.exists() else []
+    return sorted(MIGRATIONS_DIR.glob("*.sql"), key=lambda p: p.name)
+
+
 def _aplicar_migration_001(con: duckdb.DuckDBPyConnection) -> None:
     """Executa o arquivo oficial `migrations/001_schema_inicial.sql` na conexão."""
     sql = MIGRATION_001_PATH.read_text(encoding="utf-8")
     con.execute(sql)
+
+
+def _obter_migrations_aplicadas(con: duckdb.DuckDBPyConnection) -> set[str]:
+    """Retorna o conjunto de versões já registradas em `_schema_migrations`."""
+    tabelas = {
+        str(r[0])
+        for r in con.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        ).fetchall()
+    }
+    if "_schema_migrations" not in tabelas:
+        return set()
+    return {
+        str(r[0])
+        for r in con.execute("SELECT versao FROM _schema_migrations").fetchall()
+    }
+
+
+def _aplicar_migrations_pendentes(con: duckdb.DuckDBPyConnection) -> list[str]:
+    """Aplica em ordem todas as migrations `.sql` ainda não registradas em `_schema_migrations`."""
+    aplicadas = _obter_migrations_aplicadas(con)
+    executadas_agora: list[str] = []
+    for arquivo in _listar_arquivos_migration():
+        versao = arquivo.stem
+        if versao in aplicadas:
+            continue
+        sql = arquivo.read_text(encoding="utf-8")
+        con.execute(sql)
+        executadas_agora.append(versao)
+        aplicadas.add(versao)
+    return executadas_agora
+
+
+def aplicar_migrations_banco(
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+) -> list[str]:
+    """Garante que o banco DuckDB existente esteja atualizado com todas as migrations `.sql`.
+
+    Faz primeiro uma checagem rápida em `read_only=True`; só abre escrita e executa
+    `CHECKPOINT` quando há de fato alguma migration pendente.
+    """
+    destino = Path(caminho_banco)
+    if not destino.exists() or not destino.is_file():
+        return []
+
+    arquivos = _listar_arquivos_migration()
+    versoes_esperadas = [a.stem for a in arquivos]
+    with _usar_conexao(destino, read_only=True) as con_ro:
+        aplicadas = _obter_migrations_aplicadas(con_ro)
+    pendentes = [v for v in versoes_esperadas if v not in aplicadas]
+    if not pendentes:
+        return []
+
+    with _usar_conexao(destino, read_only=False) as con_rw:
+        executadas = _aplicar_migrations_pendentes(con_rw)
+        if executadas:
+            con_rw.execute("CHECKPOINT")
+    return executadas
 
 
 def _abrir_workbook_calamine(fonte: str | Path | BinaryIO | BytesIO) -> CalamineWorkbook:
@@ -993,7 +1060,7 @@ def reconstruir_banco_completo(
     try:
         con = duckdb.connect(str(tmp_path), read_only=False)
         try:
-            _aplicar_migration_001(con)
+            _aplicar_migrations_pendentes(con)
             _inserir_equipes(con, df_equipes)
             _inserir_servicos(con, df_servicos)
             _inserir_fechamento(con, df_fechamento)
@@ -1193,6 +1260,124 @@ def atualizar_valores_servicos_banco(
             con.execute("ROLLBACK")
             raise
     return atualizados
+
+
+def atualizar_veiculos_equipes_banco(
+    alteracoes: list[dict[str, Any]],
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+) -> dict[str, Any]:
+    """Atualiza `tipo_veiculo` ('Moto'/'Carro') diretamente na tabela `equipes` do DuckDB.
+
+    Aceita registros contendo `tipo_veiculo` e `codigo_equipe_norm` (preferencial) e/ou
+    `colaborador`/`equipe` (fallback por correspondência normalizada sem acentos).
+    Retorna quantas equipes foram atualizadas no banco e quais não existem em `equipes`
+    (equipes ainda sem cadastro em `'Códigos TOA'`, que podem continuar usando fallback
+    em `config.json`).
+    """
+    atualizadas_codigos: list[str] = []
+    nao_encontradas: list[str] = []
+
+    with _usar_conexao(caminho_banco, read_only=False) as con:
+        rows_eq = con.execute(
+            f"SELECT codigo_equipe_norm, colaborador, tipo_veiculo FROM {TABELA_EQUIPES}"
+        ).fetchall()
+        por_codigo: dict[str, str] = {str(r[0]): str(r[2]) for r in rows_eq}
+        por_nome_norm: dict[str, list[str]] = {}
+        for r in rows_eq:
+            cod = str(r[0])
+            chave_nome = normalizar_chave_texto(r[1])
+            if chave_nome:
+                por_nome_norm.setdefault(chave_nome, []).append(cod)
+
+        con.execute("BEGIN TRANSACTION")
+        try:
+            for item in alteracoes:
+                veic_raw = item.get("tipo_veiculo")
+                veic_limpo = normalizar_veiculo(veic_raw, fallback="")
+                if veic_limpo not in {"Moto", "Carro"}:
+                    continue
+
+                cod_norm = normalizar_codigo_equipe(item.get("codigo_equipe_norm"))
+                nome_ref = str(
+                    item.get("colaborador") or item.get("equipe") or cod_norm or ""
+                ).strip()
+
+                codigos_alvo: list[str] = []
+                if cod_norm and cod_norm in por_codigo:
+                    codigos_alvo = [cod_norm]
+                else:
+                    chave_nome = normalizar_chave_texto(nome_ref)
+                    if chave_nome and chave_nome in por_nome_norm:
+                        codigos_alvo = list(por_nome_norm[chave_nome])
+
+                if not codigos_alvo:
+                    if nome_ref:
+                        nao_encontradas.append(nome_ref)
+                    continue
+
+                for cod_alvo in codigos_alvo:
+                    if por_codigo.get(cod_alvo) == veic_limpo:
+                        continue
+                    con.execute(
+                        f"""
+                        UPDATE {TABELA_EQUIPES}
+                        SET tipo_veiculo = ?,
+                            atualizado_em = CURRENT_TIMESTAMP
+                        WHERE codigo_equipe_norm = ?
+                        """,
+                        [veic_limpo, cod_alvo],
+                    )
+                    por_codigo[cod_alvo] = veic_limpo
+                    atualizadas_codigos.append(cod_alvo)
+
+            con.execute("COMMIT")
+            if atualizadas_codigos:
+                con.execute("CHECKPOINT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+    return {
+        "atualizadas_banco": len(atualizadas_codigos),
+        "codigos_atualizados": atualizadas_codigos,
+        "nao_encontradas_banco": nao_encontradas,
+    }
+
+
+def sincronizar_mapa_veiculos_para_banco(
+    mapa_veiculos: dict[str, str],
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+) -> dict[str, Any]:
+    """Aplica sobrescritas manuais de `config.json['mapa_veiculos']` diretamente em `equipes`.
+
+    Retorna o `mapa_restante` contendo apenas equipes que não existem na tabela `equipes`
+    (equipes sem cadastro em `'Códigos TOA'`), eliminando divergências entre `config.json`,
+    SQL analítico e exportação consolidada.
+    """
+    if not mapa_veiculos:
+        return {
+            "atualizadas_banco": 0,
+            "codigos_atualizados": [],
+            "mapa_restante": {},
+        }
+
+    alteracoes = [
+        {"colaborador": nome, "tipo_veiculo": veiculo}
+        for nome, veiculo in mapa_veiculos.items()
+        if str(nome).strip()
+    ]
+    res = atualizar_veiculos_equipes_banco(alteracoes, caminho_banco=caminho_banco)
+    nao_encontradas_set = {normalizar_chave_texto(n) for n in res["nao_encontradas_banco"]}
+    mapa_restante = {
+        nome: veiculo
+        for nome, veiculo in mapa_veiculos.items()
+        if normalizar_chave_texto(nome) in nao_encontradas_set
+    }
+    return {
+        "atualizadas_banco": res["atualizadas_banco"],
+        "codigos_atualizados": res["codigos_atualizados"],
+        "mapa_restante": mapa_restante,
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -1617,6 +1802,16 @@ def avaliar_metas_banco(
         if nome_ciclo is None:
             return _erro_ciclo_payload(resolucao)
 
+        dias_op_row = con.execute(
+            f"""
+            SELECT COUNT(DISTINCT data_atividade)
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm = ? AND data_atividade IS NOT NULL
+            """,
+            [chave_ciclo],
+        ).fetchone()
+        dias_operacao_ciclo = int(dias_op_row[0] or 0)
+
         linhas_equipes = con.execute(
             f"""
             SELECT
@@ -1627,13 +1822,17 @@ def avaliar_metas_banco(
                 BOOL_OR(equipe_cadastrada) AS cadastrada,
                 COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
                 COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
-                COALESCE(SUM(valor_final), 0) AS valor_total
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                COUNT(DISTINCT data_atividade) AS dias_trabalhados,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN data_atividade END) AS dias_com_concluidas,
+                MIN(data_atividade) AS primeiro_dia_ativo,
+                MAX(data_atividade) AS ultimo_dia_ativo
             FROM {VIEW_ENRIQUECIDA}
             WHERE ciclo_norm = ? AND nome_equipe IS NOT NULL
             GROUP BY nome_equipe
             ORDER BY nome_equipe
             """,
-            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_ciclo],
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_ciclo],
         ).fetchall()
 
     metas = {
@@ -1653,6 +1852,8 @@ def avaliar_metas_banco(
     bateram: list[dict[str, Any]] = []
     nao_bateram: list[dict[str, Any]] = []
     equipes_usando_padrao = 0
+    equipes_ciclo_parcial_abaixo_meta = 0
+    soma_dias_trabalhados = 0
 
     for row in linhas_equipes:
         equipe = str(row[0])
@@ -1663,6 +1864,11 @@ def avaliar_metas_banco(
         linhas_conc = int(row[5])
         os_unicas = int(row[6])
         valor_total = round(float(row[7]), 2)
+        dias_trabalhados = int(row[8] or 0)
+        dias_com_concluidas = int(row[9] or 0)
+        primeiro_dia_ativo = row[10].isoformat() if isinstance(row[10], date) else (str(row[10]) if row[10] else None)
+        ultimo_dia_ativo = row[11].isoformat() if isinstance(row[11], date) else (str(row[11]) if row[11] else None)
+        soma_dias_trabalhados += dias_trabalhados
 
         chave_eq = normalizar_chave_texto(equipe)
         chave_orig = normalizar_chave_texto(eq_orig)
@@ -1687,6 +1893,16 @@ def avaliar_metas_banco(
         percentual = round((os_realizadas / meta) * 100, 2) if meta > 0 else 100.0
         saldo_faltante = max(meta - os_realizadas, 0)
         excedente = max(os_realizadas - meta, 0)
+        media_diaria_os = round(os_realizadas / dias_trabalhados, 2) if dias_trabalhados > 0 else 0.0
+        projecao_ciclo_cheio = (
+            round(media_diaria_os * dias_operacao_ciclo, 1)
+            if dias_trabalhados > 0 and dias_operacao_ciclo > 0
+            else 0.0
+        )
+        ciclo_parcial = bool(
+            dias_operacao_ciclo >= 4 and dias_trabalhados < round(dias_operacao_ciclo * 0.75)
+        )
+        ritmo_compativel_meta = bool(projecao_ciclo_cheio >= meta) if meta > 0 else True
 
         item = {
             "equipe": equipe,
@@ -1703,14 +1919,28 @@ def avaliar_metas_banco(
             "saldo_faltante": saldo_faltante,
             "excedente": excedente,
             "valor_total": valor_total,
+            "dias_trabalhados": dias_trabalhados,
+            "dias_com_concluidas": dias_com_concluidas,
+            "media_diaria_os": media_diaria_os,
+            "primeiro_dia_ativo": primeiro_dia_ativo,
+            "ultimo_dia_ativo": ultimo_dia_ativo,
+            "projecao_ciclo_cheio": projecao_ciclo_cheio,
+            "ciclo_parcial": ciclo_parcial,
+            "ritmo_compativel_meta": ritmo_compativel_meta,
         }
         if bateu:
             bateram.append(item)
         else:
             nao_bateram.append(item)
+            if ciclo_parcial:
+                equipes_ciclo_parcial_abaixo_meta += 1
 
     bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
     nao_bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
+
+    media_dias_trabalhados = (
+        round(soma_dias_trabalhados / len(linhas_equipes), 1) if linhas_equipes else 0.0
+    )
 
     retorno: dict[str, Any] = {
         "encontrado": True,
@@ -1718,9 +1948,12 @@ def avaliar_metas_banco(
         "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
         "metas_aplicadas": metas,
         "veiculo_padrao": veiculo_padrao,
+        "dias_operacao_ciclo": dias_operacao_ciclo,
+        "media_dias_trabalhados": media_dias_trabalhados,
         "total_equipes": len(linhas_equipes),
         "total_bateram_meta": len(bateram),
         "total_nao_bateram_meta": len(nao_bateram),
+        "equipes_ciclo_parcial_abaixo_meta": equipes_ciclo_parcial_abaixo_meta,
         "equipes_usando_veiculo_padrao": equipes_usando_padrao,
         "bateram_meta": bateram,
         "nao_bateram_meta": nao_bateram,
@@ -2054,6 +2287,439 @@ def agrupar_por_dimensao_banco(
         "total_categorias": len(rows),
         "itens": itens,
     }
+
+
+def _view_possui_colunas_tempos_sla(con: duckdb.DuckDBPyConnection) -> bool:
+    """Verifica se a migration 002 (tempos, SLA e dia da semana) já foi aplicada na view."""
+    cols = {str(r[0]) for r in con.execute(f"DESCRIBE {VIEW_ENRIQUECIDA}").fetchall()}
+    return {"duracao_minutos", "deslocamento_minutos", "dentro_do_sla", "dia_semana", "dia_semana_num"}.issubset(cols)
+
+
+def consultar_tempos_e_sla_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str | None = None,
+    tipo_veiculo: str | None = None,
+) -> dict[str, Any]:
+    """Apura tempos padronizados (duração e deslocamento em min), cumprimento de SLA e dia da semana."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        if not _view_possui_colunas_tempos_sla(con):
+            return {
+                "encontrado": False,
+                "erro": (
+                    "As colunas padronizadas de tempos e SLA ainda não estão presentes na view. "
+                    "Aplique a migration `002_tempos_e_sla.sql` para habilitar este indicador."
+                ),
+            }
+
+        filtros: list[str] = []
+        params: list[Any] = []
+        rotulo_ciclo = "Todos os ciclos"
+        observacao = None
+
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rotulo_ciclo = nome_ciclo
+            observacao = resolucao.get("observacao")
+            filtros.append("ciclo_norm = ?")
+            params.append(chave_ciclo)
+
+        veiculo_filtro: str | None = None
+        if tipo_veiculo is not None and str(tipo_veiculo).strip() != "":
+            veic_norm = normalizar_veiculo(tipo_veiculo, fallback="")
+            if veic_norm not in {"Moto", "Carro"}:
+                return {
+                    "encontrado": False,
+                    "erro": f"Tipo de veículo inválido: '{tipo_veiculo}'. Use 'Moto' ou 'Carro'.",
+                }
+            veiculo_filtro = veic_norm
+            filtros.append("tipo_veiculo = ?")
+            params.append(veic_norm)
+
+        where_sql = f"WHERE {' AND '.join(filtros)}" if filtros else ""
+
+        resumo_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_registros,
+                COUNT(duracao_minutos) AS registros_com_duracao,
+                ROUND(AVG(duracao_minutos), 2) AS duracao_media_min,
+                ROUND(MEDIAN(duracao_minutos), 2) AS duracao_mediana_min,
+                ROUND(MIN(duracao_minutos), 2) AS duracao_min_min,
+                ROUND(MAX(duracao_minutos), 2) AS duracao_max_min,
+                COUNT(deslocamento_minutos) AS registros_com_deslocamento,
+                ROUND(AVG(deslocamento_minutos), 2) AS deslocamento_medio_min,
+                ROUND(MEDIAN(deslocamento_minutos), 2) AS deslocamento_mediano_min,
+                ROUND(MIN(deslocamento_minutos), 2) AS deslocamento_min_min,
+                ROUND(MAX(deslocamento_minutos), 2) AS deslocamento_max_min,
+                COUNT(dentro_do_sla) AS total_avaliados_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla THEN 1 ELSE 0 END), 0) AS total_dentro_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla = FALSE THEN 1 ELSE 0 END), 0) AS total_fora_sla,
+                COALESCE(SUM(CASE WHEN precisao_sla = 'timestamp' THEN 1 ELSE 0 END), 0) AS avaliados_por_timestamp,
+                COALESCE(SUM(CASE WHEN precisao_sla = 'data' THEN 1 ELSE 0 END), 0) AS avaliados_por_data
+            FROM {VIEW_ENRIQUECIDA}
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        veic_rows = con.execute(
+            f"""
+            SELECT
+                tipo_veiculo,
+                COUNT(*) AS total_registros,
+                ROUND(AVG(duracao_minutos), 2) AS duracao_media_min,
+                ROUND(AVG(deslocamento_minutos), 2) AS deslocamento_medio_min,
+                COUNT(dentro_do_sla) AS avaliados_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla THEN 1 ELSE 0 END), 0) AS dentro_sla
+            FROM {VIEW_ENRIQUECIDA}
+            {where_sql}
+            GROUP BY tipo_veiculo
+            ORDER BY tipo_veiculo
+            """,
+            params,
+        ).fetchall()
+
+        dia_rows = con.execute(
+            f"""
+            SELECT
+                dia_semana_num,
+                dia_semana,
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas_concluidas,
+                COUNT(DISTINCT data_atividade) AS datas_distintas,
+                ROUND(AVG(duracao_minutos), 2) AS duracao_media_min,
+                ROUND(AVG(deslocamento_minutos), 2) AS deslocamento_medio_min,
+                COUNT(dentro_do_sla) AS avaliados_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla THEN 1 ELSE 0 END), 0) AS dentro_sla
+            FROM {VIEW_ENRIQUECIDA}
+            {where_sql}
+            GROUP BY dia_semana_num, dia_semana
+            ORDER BY dia_semana_num NULLS LAST
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, *params],
+        ).fetchall()
+
+    total_reg = int(resumo_row[0] or 0)
+    avaliados_sla = int(resumo_row[11] or 0)
+    dentro_sla = int(resumo_row[12] or 0)
+    fora_sla = int(resumo_row[13] or 0)
+    sem_dados_sla = max(total_reg - avaliados_sla, 0)
+    taxa_sla = round((dentro_sla / avaliados_sla) * 100, 2) if avaliados_sla > 0 else None
+
+    por_veiculo = []
+    for r in veic_rows:
+        av = int(r[4] or 0)
+        den = int(r[5] or 0)
+        por_veiculo.append(
+            {
+                "tipo_veiculo": str(r[0]),
+                "total_registros": int(r[1]),
+                "duracao_media_minutos": float(r[2]) if r[2] is not None else None,
+                "deslocamento_medio_minutos": float(r[3]) if r[3] is not None else None,
+                "avaliados_sla": av,
+                "dentro_do_sla": den,
+                "taxa_dentro_sla_pct": round((den / av) * 100, 2) if av > 0 else None,
+            }
+        )
+
+    por_dia_semana = []
+    for r in dia_rows:
+        if r[1] is None:
+            continue
+        av = int(r[8] or 0)
+        den = int(r[9] or 0)
+        datas_dist = int(r[5] or 0)
+        os_conc = int(r[4] or 0)
+        por_dia_semana.append(
+            {
+                "dia_semana_num": int(r[0]),
+                "dia_semana": str(r[1]),
+                "total_registros": int(r[2]),
+                "linhas_concluidas": int(r[3]),
+                "os_concluidas_unicas": os_conc,
+                "datas_distintas": datas_dist,
+                "media_os_por_data": round(os_conc / datas_dist, 1) if datas_dist > 0 else 0.0,
+                "duracao_media_minutos": float(r[6]) if r[6] is not None else None,
+                "deslocamento_medio_minutos": float(r[7]) if r[7] is not None else None,
+                "avaliados_sla": av,
+                "taxa_dentro_sla_pct": round((den / av) * 100, 2) if av > 0 else None,
+            }
+        )
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo": rotulo_ciclo,
+        "tipo_veiculo_filtro": veiculo_filtro,
+        "total_registros": total_reg,
+        "tempos": {
+            "registros_com_duracao": int(resumo_row[1] or 0),
+            "duracao_media_minutos": float(resumo_row[2]) if resumo_row[2] is not None else None,
+            "duracao_mediana_minutos": float(resumo_row[3]) if resumo_row[3] is not None else None,
+            "duracao_min_minutos": float(resumo_row[4]) if resumo_row[4] is not None else None,
+            "duracao_max_minutos": float(resumo_row[5]) if resumo_row[5] is not None else None,
+            "registros_com_deslocamento": int(resumo_row[6] or 0),
+            "deslocamento_medio_minutos": float(resumo_row[7]) if resumo_row[7] is not None else None,
+            "deslocamento_mediano_minutos": float(resumo_row[8]) if resumo_row[8] is not None else None,
+            "deslocamento_min_minutos": float(resumo_row[9]) if resumo_row[9] is not None else None,
+            "deslocamento_max_minutos": float(resumo_row[10]) if resumo_row[10] is not None else None,
+        },
+        "sla": {
+            "total_avaliados_sla": avaliados_sla,
+            "sem_dados_sla": sem_dados_sla,
+            "cobertura_sla_pct": round((avaliados_sla / total_reg) * 100, 2) if total_reg > 0 else 0.0,
+            "dentro_do_sla": dentro_sla,
+            "fora_do_sla": fora_sla,
+            "taxa_dentro_sla_pct": taxa_sla,
+            "avaliados_por_timestamp": int(resumo_row[14] or 0),
+            "avaliados_por_data": int(resumo_row[15] or 0),
+        },
+        "por_veiculo": por_veiculo,
+        "por_dia_semana": por_dia_semana,
+    }
+    if observacao:
+        retorno["observacao_ciclo"] = observacao
+    return retorno
+
+
+def consultar_ritmo_diario_equipes_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo: str | None = None,
+    equipe: str | None = None,
+    *,
+    metas_config: dict[str, int] | None = None,
+    mapa_veiculos: dict[str, str] | None = None,
+    veiculo_padrao: str = VEICULO_PADRAO,
+    deduplicar_os: bool = True,
+    top_n: int = 30,
+    ordenar_por: str = "media_diaria_os",
+) -> dict[str, Any]:
+    """Calcula dias trabalhados, média diária de OS, projeção de ciclo cheio e tempos/SLA por equipe.
+
+    Permite diferenciar baixa performance real de férias, afastamentos ou admissões recentes.
+    - Se `equipe` for informada e `ciclo` for omitido: traz o histórico daquela equipe em cada ciclo.
+    - Se `ciclo` for informado: compara todas as equipes (ou a equipe filtrada) dentro daquele ciclo.
+    """
+    limite = max(1, min(int(top_n), 150))
+    metas = {
+        "Moto": META_MOTO_PADRAO,
+        "Carro": META_CARRO_PADRAO,
+    }
+    if metas_config:
+        metas.update({k: int(v) for k, v in metas_config.items() if k in metas})
+
+    mapa_normalizado: dict[str, str] = {}
+    if mapa_veiculos:
+        for eq_nome, veic in mapa_veiculos.items():
+            chave_eq = normalizar_chave_texto(eq_nome)
+            if chave_eq:
+                mapa_normalizado[chave_eq] = veic
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        tem_tempos_sla = _view_possui_colunas_tempos_sla(con)
+        filtros: list[str] = ["nome_equipe IS NOT NULL"]
+        params_where: list[Any] = []
+        rotulo_ciclo = "Todos os ciclos"
+        observacao = None
+
+        if ciclo is not None and str(ciclo).strip() != "":
+            nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
+            if nome_ciclo is None:
+                return _erro_ciclo_payload(resolucao)
+            rotulo_ciclo = nome_ciclo
+            observacao = resolucao.get("observacao")
+            filtros.append("ciclo_norm = ?")
+            params_where.append(chave_ciclo)
+
+        if equipe is not None and str(equipe).strip() != "":
+            termo_eq = normalizar_chave_texto(equipe)
+            cod_eq_busca = normalizar_codigo_equipe(equipe)
+            if cod_eq_busca and re.fullmatch(r"\d+", termo_eq):
+                filtros.append(
+                    "(codigo_equipe_norm = ? OR LOWER(strip_accents(nome_equipe)) LIKE ?)"
+                )
+                params_where.extend([cod_eq_busca, f"%{termo_eq}%"])
+            else:
+                filtros.append(
+                    "(LOWER(strip_accents(nome_equipe)) LIKE ? OR LOWER(strip_accents(COALESCE(equipe_original, ''))) LIKE ?)"
+                )
+                params_where.extend([f"%{termo_eq}%", f"%{termo_eq}%"])
+
+        where_sql = " AND ".join(filtros)
+
+        # Dias de operação de cada ciclo (denominador para detectar ciclo parcial e projeção)
+        dias_ciclo_rows = con.execute(
+            f"""
+            SELECT ciclo, COUNT(DISTINCT data_atividade) AS dias_op
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo IS NOT NULL AND data_atividade IS NOT NULL
+            GROUP BY ciclo
+            """
+        ).fetchall()
+        dias_por_ciclo = {str(r[0]): int(r[1] or 0) for r in dias_ciclo_rows}
+
+        cols_tempos_sql = (
+            """
+                ROUND(AVG(duracao_minutos), 2) AS duracao_media_min,
+                ROUND(AVG(deslocamento_minutos), 2) AS deslocamento_medio_min,
+                COUNT(dentro_do_sla) AS avaliados_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla THEN 1 ELSE 0 END), 0) AS dentro_sla
+            """
+            if tem_tempos_sla
+            else """
+                CAST(NULL AS DOUBLE) AS duracao_media_min,
+                CAST(NULL AS DOUBLE) AS deslocamento_medio_min,
+                CAST(0 AS BIGINT) AS avaliados_sla,
+                CAST(0 AS BIGINT) AS dentro_sla
+            """
+        )
+
+        rows = con.execute(
+            f"""
+            SELECT
+                ciclo,
+                nome_equipe,
+                COALESCE(MIN(codigo_equipe_norm), '') AS codigo_equipe,
+                MIN(equipe_original) AS equipe_original,
+                MIN(tipo_veiculo) AS tipo_veiculo_banco,
+                BOOL_OR(equipe_cadastrada) AS cadastrada,
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COUNT(DISTINCT data_atividade) AS dias_trabalhados,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN data_atividade END) AS dias_com_concluidas,
+                MIN(data_atividade) AS primeiro_dia_ativo,
+                MAX(data_atividade) AS ultimo_dia_ativo,
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                {cols_tempos_sql}
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE {where_sql}
+            GROUP BY ciclo, nome_equipe
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, *params_where],
+        ).fetchall()
+
+    ordem_ciclos = {c: i for i, c in enumerate(ordenar_ciclos(list(dias_por_ciclo.keys())))}
+
+    itens: list[dict[str, Any]] = []
+    for r in rows:
+        ciclo_row = str(r[0])
+        nome_eq = str(r[1])
+        cod_eq = str(r[2])
+        eq_orig = str(r[3]) if r[3] is not None else nome_eq
+        veic_banco = str(r[4]) if r[4] is not None else veiculo_padrao
+        cadastrada = bool(r[5])
+        total_reg = int(r[6])
+        linhas_conc = int(r[7])
+        os_unicas = int(r[8])
+        dias_trab = int(r[9] or 0)
+        dias_conc = int(r[10] or 0)
+        primeiro_dia = r[11].isoformat() if isinstance(r[11], date) else (str(r[11]) if r[11] else None)
+        ultimo_dia = r[12].isoformat() if isinstance(r[12], date) else (str(r[12]) if r[12] else None)
+        valor_total = round(float(r[13]), 2)
+        dur_media = float(r[14]) if r[14] is not None else None
+        desl_medio = float(r[15]) if r[15] is not None else None
+        av_sla = int(r[16] or 0)
+        den_sla = int(r[17] or 0)
+
+        chave_eq = normalizar_chave_texto(nome_eq)
+        chave_orig = normalizar_chave_texto(eq_orig)
+        if chave_eq in mapa_normalizado:
+            tipo_veiculo = mapa_normalizado[chave_eq]
+        elif chave_orig in mapa_normalizado:
+            tipo_veiculo = mapa_normalizado[chave_orig]
+        elif cadastrada:
+            tipo_veiculo = veic_banco
+        else:
+            tipo_veiculo = veiculo_padrao
+
+        meta = int(metas.get(tipo_veiculo, metas["Moto"]))
+        os_realizadas = os_unicas if deduplicar_os else linhas_conc
+        dias_op = dias_por_ciclo.get(ciclo_row, 0)
+        media_diaria = round(os_realizadas / dias_trab, 2) if dias_trab > 0 else 0.0
+        participacao_dias_pct = round((dias_trab / dias_op) * 100, 1) if dias_op > 0 else 0.0
+        projecao_cheio = round(media_diaria * dias_op, 1) if dias_trab > 0 and dias_op > 0 else 0.0
+        ciclo_parcial = bool(dias_op >= 4 and dias_trab < round(dias_op * 0.75))
+        bateu_meta = os_realizadas >= meta
+        ritmo_compativel = bool(projecao_cheio >= meta) if meta > 0 else True
+
+        if bateu_meta:
+            diagnostico = "Bateu a meta"
+        elif ciclo_parcial and ritmo_compativel:
+            diagnostico = "Ciclo parcial com ritmo diário compatível com a meta (possível férias/afastamento/admissão)"
+        elif ciclo_parcial:
+            diagnostico = "Ciclo parcial e ritmo diário abaixo da meta"
+        else:
+            diagnostico = "Ciclo regular com ritmo diário abaixo da meta"
+
+        itens.append(
+            {
+                "ciclo": ciclo_row,
+                "equipe": nome_eq,
+                "codigo_equipe": cod_eq,
+                "tipo_veiculo": tipo_veiculo,
+                "meta": meta,
+                "os_realizadas": os_realizadas,
+                "total_registros": total_reg,
+                "dias_trabalhados": dias_trab,
+                "dias_com_concluidas": dias_conc,
+                "dias_operacao_ciclo": dias_op,
+                "participacao_dias_pct": participacao_dias_pct,
+                "media_diaria_os": media_diaria,
+                "projecao_ciclo_cheio": projecao_cheio,
+                "bateu_meta": bateu_meta,
+                "ciclo_parcial": ciclo_parcial,
+                "ritmo_compativel_meta": ritmo_compativel,
+                "diagnostico_ritmo": diagnostico,
+                "primeiro_dia_ativo": primeiro_dia,
+                "ultimo_dia_ativo": ultimo_dia,
+                "valor_total": valor_total,
+                "duracao_media_minutos": dur_media,
+                "deslocamento_medio_minutos": desl_medio,
+                "taxa_dentro_sla_pct": round((den_sla / av_sla) * 100, 2) if av_sla > 0 else None,
+            }
+        )
+
+    chave_ord = normalizar_chave_texto(ordenar_por).replace(" ", "_")
+    if equipe and not ciclo:
+        itens.sort(key=lambda x: (ordem_ciclos.get(x["ciclo"], 9999), x["equipe"]))
+    elif chave_ord == "dias_trabalhados_asc":
+        itens.sort(key=lambda x: (x["dias_trabalhados"], -x["media_diaria_os"], x["equipe"]))
+    elif chave_ord == "dias_trabalhados_desc":
+        itens.sort(key=lambda x: (-x["dias_trabalhados"], -x["media_diaria_os"], x["equipe"]))
+    elif chave_ord == "os_realizadas":
+        itens.sort(key=lambda x: (-x["os_realizadas"], -x["media_diaria_os"], x["equipe"]))
+    else:
+        itens.sort(key=lambda x: (-x["media_diaria_os"], -x["os_realizadas"], x["equipe"]))
+
+    total_parciais = sum(1 for i in itens if i["ciclo_parcial"])
+    parciais_ritmo_ok = sum(
+        1 for i in itens if (not i["bateu_meta"]) and i["ciclo_parcial"] and i["ritmo_compativel_meta"]
+    )
+    media_geral_diaria = (
+        round(sum(i["media_diaria_os"] for i in itens) / len(itens), 2) if itens else 0.0
+    )
+    media_geral_dias = (
+        round(sum(i["dias_trabalhados"] for i in itens) / len(itens), 1) if itens else 0.0
+    )
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo": rotulo_ciclo,
+        "equipe_filtro": equipe.strip() if isinstance(equipe, str) and equipe.strip() else None,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "total_registros_equipe_ciclo": len(itens),
+        "media_dias_trabalhados": media_geral_dias,
+        "media_diaria_os_geral": media_geral_diaria,
+        "total_ciclo_parcial": total_parciais,
+        "nao_bateram_mas_ritmo_ok_ciclo_parcial": parciais_ritmo_ok,
+        "itens": itens[:limite],
+    }
+    if observacao:
+        retorno["observacao_ciclo"] = observacao
+    return retorno
 
 
 # -----------------------------------------------------------------------------
