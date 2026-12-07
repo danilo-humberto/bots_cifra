@@ -17,22 +17,26 @@ O **Bot Corte Sergipe** opera como um assistente analítico local para o contrat
 
 ## 2. O Que o Sistema Já Faz Hoje
 
-### Consultas no Chat (10 ferramentas determinísticas + Text-to-SQL seguro)
+### Consultas no Chat (11 ferramentas determinísticas + Text-to-SQL seguro + gráficos dinâmicos)
 - **Visão geral e ciclos:** lista ciclos em ordem cronológica e entende datas naturais (*"outubro de 2026"*, *"último ciclo"*, *"ciclo anterior"*).
 - **Operadores e equipes:** conta equipes no total ou por ciclo, já trazendo o nome real do colaborador e o tipo de veículo (`Moto` ou `Carro`) da aba `Códigos TOA`.
 - **Produção de OS e status:** contabiliza OS concluídas (com transparência entre OS única e linhas concluídas) e a distribuição entre `Concluído` e `Não Concluído`.
 - **Avaliação de metas e ritmo diário:** identifica quem bateu e quem não bateu a meta (Moto padrão `500` / Carro padrão `60`, editáveis pela interface), trazendo percentual atingido, saldo faltante, **dias trabalhados**, **média diária de OS**, **projeção de ciclo cheio** e sinalização automática de ciclo parcial (diferenciando baixa produtividade de férias/afastamentos/admissões recentes via `avaliar_metas` e `consultar_ritmo_diario_equipes`).
 - **Tempos padronizados, SLA e dia da semana (`consultar_tempos_e_sla`):** calcula duração média/mediana (`duracao_minutos`), deslocamento médio/mediano (`deslocamento_minutos`), taxa de cumprimento de SLA (`dentro_do_sla`, com transparência de cobertura e precisão `timestamp` vs. `data`), comparativo Moto vs. Carro e produtividade/SLA por dia da semana (`dia_semana`).
 - **Faturamento (R$):** calcula faturamento total geral ou por ciclo (alinhado centavo a centavo com a planilha de fechamento), separando serviços concluídos e improdutivas (`Não Concluído`), além de rankings de top serviços e top equipes.
+- **Análise comparativa direta entre dois ciclos (`comparar_ciclos`):** compara dois ciclos (por padrão penúltimo vs. último) em produção (OS), faturamento (R$), ticket médio, taxa de improdutividade (em pontos percentuais `p.p.`), SLA, Moto vs. Carro, maiores altas e quedas por equipe (separando equipes ativas nos dois ciclos de entradas/saídas) e motivos de não execução que mais variaram.
 - **Auditoria de cadastro:** aponta códigos de equipe presentes no fechamento sem cadastro em `Códigos TOA` e serviços concluídos sem preço unitário.
 - **Consultas cruzadas sob demanda (`consultar_sql_analitico`):** executa DuckDB SQL somente leitura (`read_only=True`, sem acesso externo) sobre a lista branca LGPD-safe (`vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e `vw_pendencias_cadastro`), com validação pela AST nativa do DuckDB, `LIMIT` automático, *timeout* real e exibição da consulta SQL em bloco expansível no chat.
 - **Consistência de veículos no DuckDB:** edições manuais de `Moto`/`Carro` feitas na interface atualizam diretamente a tabela `equipes` do DuckDB, garantindo consistência imediata entre chat, consultas SQL analíticas e exportação consolidada.
 
-### Visualizações Interativas (8 gráficos prontos)
+### Visualizações Interativas (9 gráficos prontos + Gráficos Dinâmicos via SQL)
 - Panorama de metas de 100% das equipes (proporção, faixas de atingimento e curva ranqueada).
 - Evolução de OS concluídas por ciclo e evolução de faturamento (R$) por ciclo.
+- Comparativo divergente entre dois ciclos (`comparativo_ciclos`: maiores altas em verde vs. maiores quedas em vermelho em produção ou faturamento).
 - Top serviços por faturamento e ranking de equipes por produção.
 - Distribuição por status, motivos de não execução e produção por dimensão (`cidade`, `bairro`, `tipo_atividade`, `origem`).
+- **Gráficos dinâmicos sob demanda (`gerar_grafico_dinamico`):** gera gráficos interativos de **barras**, **barras horizontais**, **linhas** (série única ou multi-séries) e **dispersão** diretamente a partir de qualquer consulta DuckDB SQL analítica LGPD-safe, com auditoria do SQL executado em bloco expansível no chat.
+- **Atalhos executivos na tela inicial do chat:** botões de 1 clique para *"Resumo executivo do último ciclo"*, *"Top 10 quedas de produção"*, *"Faturamento CAPEX vs OPEX"*, *"Comparar último vs. anterior"* e visualizações operacionais.
 
 ### Operação, Carga e Exportação
 - **Carga incremental:** importa novos ciclos mensais (com ou sem coluna `Valor Item`, preenchendo automaticamente pela tabela de preços quando ausente) e atualiza cadastro de equipes/preços sem reconstruir tudo do zero.
@@ -84,19 +88,58 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 3 — Gráficos Dinâmicos e Inteligência Comparativa *(Prioridade Média)*
+### Fase 3 — Gráficos Dinâmicos e Inteligência Comparativa *(Concluída)*
 **Objetivo:** Dar poder visual às perguntas livres e automatizar leituras comparativas de gestão.
 
-- [ ] Adicionar geração de **gráfico dinâmico** (barras, linhas ou dispersão) a partir do retorno de consultas analíticas livres no chat.
-- [ ] Criar análise comparativa direta entre dois ciclos (quem mais subiu, quem mais caiu em produção e faturamento, variação de improdutividade).
-- [ ] Incluir atalhos de perguntas executivas na tela inicial do chat (ex.: *"Resumo executivo do último ciclo"*, *"Top 10 quedas de produção"*, *"Faturamento CAPEX vs OPEX"*).
+- [x] Adicionar geração de **gráfico dinâmico** (barras, linhas ou dispersão) a partir do retorno de consultas analíticas livres no chat.
+- [x] Criar análise comparativa direta entre dois ciclos (quem mais subiu, quem mais caiu em produção e faturamento, variação de improdutividade).
+- [x] Incluir atalhos de perguntas executivas na tela inicial do chat (ex.: *"Resumo executivo do último ciclo"*, *"Top 10 quedas de produção"*, *"Faturamento CAPEX vs OPEX"*).
 
 ---
 
-### Fase 4 — Governança, Alertas e Novos Canais *(Evolução Futura)*
-**Objetivo:** Evoluir de ferramenta de consulta local para plataforma de acompanhamento contínuo da operação.
+### Fase 4 — Painel de Produção, Metas & Resumos Mobile *(MVP Operacional no Streamlit)*
+**Objetivo:** Incorporar ao Streamlit a camada visual tática inspirada no Painel Integrado FTE (aprovado pelos gestores), lendo diretamente do DuckDB (`vw_fechamento_enriquecido`) e adaptada às regras do contrato de corte e religação.
 
-- [ ] Exportação de **Resumo Executivo de Fechamento** (relatório pronto em Markdown/PDF com KPIs, metas, faturamento e principais ofensores do ciclo).
-- [ ] Alertas proativos no painel para equipes em risco de não bater a meta no meio do ciclo (projeção baseada em ritmo diário) e pendências de cadastro.
-- [ ] Controle de acesso por perfil (Gestor / Diretoria / Operacional) caso o sistema passe a ser hospedado em servidor interno.
-- [ ] Integração futura com novos canais de atendimento (ex.: bot no Telegram/WhatsApp) e sincronização automática com fontes externas (Google Sheets / banco corporativo).
+- [ ] Criar visão dedicada `📊 Produção & Metas` no Streamlit com filtros combinados em tempo real: **Ciclo**, **Regional** (`origem`: Metropolitana / Sul / Norte), **Tipo de Veículo** (`Moto` / `Carro`), **Múltiplas Equipes**, **Cidade** e **Tipo de Atividade** (`Suspensão`, `Religação`, `Supressão`, etc.).
+- [ ] Exibir cartões KPI executivos clicáveis (**Total OS**, **Concluídas**, **Improdutivas**, **Taxa de Execução %**, **SLA %** e **Faturamento R$**).
+- [ ] Montar tabela hierárquica (**Regional → Equipe / Colaborador**) com ordenação por qualquer coluna, opção **"Ocultar zerados"** e barra visual de progresso em relação à meta (`Moto: 500` / `Carro: 60`).
+- [ ] Adicionar botão **"Copiar Resumo WhatsApp"** (texto estruturado pronto para colar nos grupos de coordenação).
+- [ ] Implementar exportação em **PDF Mobile** (layout vertical compacto `120x215mm` pensado para leitura no celular sem zoom, com 1 página única quando 1 equipe é selecionada) e **PDF A4** clássico (paisagem).
+- [ ] Adicionar alerta proativo no topo para **Equipes Fora da Lista** (`vw_pendencias_cadastro`), permitindo cadastrar o código da equipe (nome, `Moto`/`Carro`, contrato e cidade) direto na tabela `equipes` do DuckDB sem precisar editar planilhas externas.
+
+---
+
+### Fase 5 — Mapa de Atuação, Rota do Dia & Seleção em Laço *(LGPD-Safe)*
+**Objetivo:** Trazer inteligência geoespacial para os coordenadores de campo usando as colunas `coordenada_x`, `coordenada_y`, `data` e `inicio_fim` já presentes no DuckDB (~99,9% de cobertura no ciclo recente), preservando 100% da blindagem LGPD.
+
+- [ ] Criar visão `🗺️ Mapa & Rota do Dia` embutindo componente Leaflet interativo (modos **Canvas/Rápido** para 30k+ pontos, **Clusters** e **Pinos**, com camadas **Escuro**, **Google Ruas** e **Satélite**) alimentado diretamente pelo DuckDB local — sem nunca enviar coordenadas ou endereços para a API da IA.
+- [ ] Implementar normalização automática de coordenadas sem ponto decimal (ex.: `-1071296` → `-10.71296` e `-3731189` → `-37.31189`) com validação de caixa geográfica para Sergipe.
+- [ ] Classificar marcadores por cor voltada à operação de corte: `Suspensão Concluída`, `Religação Concluída`, `Não Concluído / Improdutiva` e `Fora do SLA`.
+- [ ] Implementar **Rota Cronológica do Dia** (ao selecionar 1 equipe e 1 dia, traçar linha tracejada ligando os pontos em ordem cronológica numerada `1 → 2 → 3...` via `inicio_fim`) para auditar deslocamento e eficiência de roteiro.
+- [ ] Implementar **Seleção em Laço (*Lasso*)** à mão livre no mapa para circular regiões críticas (ex.: concentração de OS improdutivas em um bairro) e exportar apenas os pontos circulados em **CSV** ou **PDF Mobile com link clicável do Google Maps** para repasse imediato às equipes em campo.
+
+---
+
+### Fase 6 — Auditoria de Campo, Anomalias & Monitoramento Híbrido
+**Objetivo:** Detectar automaticamente desvios operacionais de campo via SQL no DuckDB e oferecer acompanhamento de ritmo/ociosidade com *drill-down* direto para o mapa.
+
+- [ ] Criar visão `🛡️ Auditoria & Monitoramento` com detector automático de anomalias no DuckDB:
+  - **Sem GPS:** registros sem coordenada válida em ciclos com cobertura de GPS.
+  - **Coordenada Repetida:** 3+ baixas do mesmo operador na mesma coordenada exata no mesmo dia (indício de baixa em lote fora do local).
+  - **Rajada Temporal:** 3+ OS finalizadas no mesmo minuto ou com duração zerada.
+  - **Deslocamento Suspeito:** distância incompatível com o intervalo de tempo entre duas OS consecutivas.
+  - **Sequência de Improdutivas:** 5+ `Não Concluído` consecutivas do mesmo operador.
+- [ ] Exibir tabela paginada de apontamentos com filtros por tipo de anomalia, busca por OS/equipe e link direto para abrir a coordenada no Google Maps.
+- [ ] Implementar **Monitoramento Híbrido** com semáforo de atenção (Verde / Amarelo / Vermelho) e atalho direto para a **Rota do Dia**:
+  - *Modo Tempo Real* (quando carregada extração parcial do dia do TOA): ociosidade desde o último apontamento (`< 15 min`, `15m–1h`, `> 1h / sem registro`) com relógio de referência.
+  - *Modo Ritmo do Ciclo* (para base de fechamento): alertas proativos para equipes em risco de não bater a meta no meio do ciclo (projeção baseada em dias trabalhados e média diária).
+
+---
+
+### Fase 7 — Governança, Novos Canais & Escala de Arquitetura *(Pós-MVP)*
+**Objetivo:** Evoluir de ferramenta de operação local para plataforma corporativa multiusuário caso a adoção pela coordenação e diretoria demande acesso simultâneo via PC e celular.
+
+- [ ] Exportação de **Resumo Executivo de Fechamento** (relatório pronto em Markdown/PDF com KPIs, metas, faturamento, comparativo entre ciclos e principais ofensores).
+- [ ] Controle de acesso por perfil (**Diretoria / Gestor / Coordenador de Campo**) caso o sistema passe a ser hospedado em servidor interno.
+- [ ] Integração com novos canais de atendimento (ex.: bot no Telegram/WhatsApp) e sincronização automática com fontes externas (Google Sheets / banco corporativo).
+- [ ] **Alavancagem de Arquitetura (quando necessário escalar):** extrair a camada de dados e IA (`banco.py` e `agente.py`) para uma **API REST em FastAPI** mantendo o mesmo motor DuckDB + Gemini, e acoplar um **front-end Web unificado** (no padrão visual Dark/Light do Painel FTE v7 + aba `💬 Chatbot IA`) para suportar dezenas de coordenadores simultâneos sem recarregamento de página.
