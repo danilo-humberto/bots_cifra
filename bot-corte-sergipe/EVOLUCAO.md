@@ -11,7 +11,7 @@ O **Bot Corte Sergipe** opera como um assistente analítico local para o contrat
 - **Banco analítico local (DuckDB)** em modelo relacional de 3 tabelas (`fechamento`, `equipes`, `servicos_valores`), garantindo consultas instantâneas sem precisar reler planilhas pesadas.
 - **Inteligência Artificial com cálculo determinístico:** o Google Gemini interpreta a pergunta em português e aciona ferramentas Python/SQL locais — a IA nunca faz contas "de cabeça".
 - **Privacidade por arquitetura (LGPD):** as 9 colunas com dados pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA (a IA só enxerga a view analítica `vw_fechamento_enriquecido`).
-- **Interface limpa em 2 visões (Streamlit):** `Chatbot Analítico` (foco total em conversa e gráficos) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
+- **Interface limpa em 3 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
 
 ---
 
@@ -97,15 +97,15 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 4 — Painel de Produção, Metas & Resumos Mobile *(MVP Operacional no Streamlit)*
+### Fase 4 — Painel de Produção, Metas & Resumos Mobile *(Concluída)*
 **Objetivo:** Incorporar ao Streamlit a camada visual tática inspirada no Painel Integrado FTE (aprovado pelos gestores), lendo diretamente do DuckDB (`vw_fechamento_enriquecido`) e adaptada às regras do contrato de corte e religação.
 
-- [ ] Criar visão dedicada `📊 Produção & Metas` no Streamlit com filtros combinados em tempo real: **Ciclo**, **Regional** (`origem`: Metropolitana / Sul / Norte), **Tipo de Veículo** (`Moto` / `Carro`), **Múltiplas Equipes**, **Cidade** e **Tipo de Atividade** (`Suspensão`, `Religação`, `Supressão`, etc.).
-- [ ] Exibir cartões KPI executivos clicáveis (**Total OS**, **Concluídas**, **Improdutivas**, **Taxa de Execução %**, **SLA %** e **Faturamento R$**).
-- [ ] Montar tabela hierárquica (**Regional → Equipe / Colaborador**) com ordenação por qualquer coluna, opção **"Ocultar zerados"** e barra visual de progresso em relação à meta (`Moto: 500` / `Carro: 60`).
-- [ ] Adicionar botão **"Copiar Resumo WhatsApp"** (texto estruturado pronto para colar nos grupos de coordenação).
-- [ ] Implementar exportação em **PDF Mobile** (layout vertical compacto `120x215mm` pensado para leitura no celular sem zoom, com 1 página única quando 1 equipe é selecionada) e **PDF A4** clássico (paisagem).
-- [ ] Adicionar alerta proativo no topo para **Equipes Fora da Lista** (`vw_pendencias_cadastro`), permitindo cadastrar o código da equipe (nome, `Moto`/`Carro`, contrato e cidade) direto na tabela `equipes` do DuckDB sem precisar editar planilhas externas.
+- [x] Criar visão dedicada `📊 Produção & Metas` no Streamlit com filtros combinados em tempo real: **Ciclo**, **Regional** (`origem`: Metropolitana / Sul / Norte), **Tipo de Veículo** (`Moto` / `Carro`), **Múltiplas Equipes**, **Cidade** e **Tipo de Atividade** (`Suspensão`, `Religação`, `Supressão`, etc.).
+- [x] Exibir cartões KPI executivos clicáveis (**Total OS**, **Concluídas**, **Improdutivas**, **Taxa de Execução %**, **SLA %** e **Faturamento R$**).
+- [x] Montar tabela hierárquica (**Regional → Equipe / Colaborador**) com ordenação por qualquer coluna, opção **"Ocultar zerados"** e barra visual de progresso em relação à meta (`Moto: 500` / `Carro: 60`).
+- [x] Adicionar botão **"Copiar Resumo WhatsApp"** (texto estruturado pronto para colar nos grupos de coordenação).
+- [x] Implementar exportação em **PDF Mobile** (layout vertical compacto `120x215mm` pensado para leitura no celular sem zoom, com 1 página única quando 1 equipe é selecionada) e **PDF A4** clássico (paisagem).
+- [x] Adicionar alerta proativo no topo para **Equipes Fora da Lista** (`vw_pendencias_cadastro`), permitindo cadastrar o código da equipe (nome, `Moto`/`Carro`, contrato e cidade) direto na tabela `equipes` do DuckDB sem precisar editar planilhas externas.
 
 ---
 
