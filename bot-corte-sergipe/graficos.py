@@ -21,9 +21,12 @@ import altair as alt
 import pandas as pd
 
 from banco import (
+    LIMITE_LINHAS_SQL_MAXIMO,
     agrupar_por_dimensao_banco,
     avaliar_metas_banco,
+    comparar_ciclos_banco,
     consultar_faturamento_banco,
+    consultar_sql_analitico_banco,
     contar_os_ciclo_banco,
     os_por_ciclo_banco,
     ranking_equipes_banco,
@@ -50,7 +53,43 @@ TIPOS_GRAFICO_VALIDOS: tuple[str, ...] = (
     "ranking_equipes",
     "motivos_nao_execucao",
     "producao_por_dimensao",
+    "comparativo_ciclos",
 )
+
+TIPOS_GRAFICO_DINAMICO: tuple[str, ...] = (
+    "barras",
+    "barras_horizontais",
+    "linhas",
+    "dispersao",
+)
+
+FORMATOS_VALOR_GRAFICO: tuple[str, ...] = (
+    "numero",
+    "moeda",
+    "percentual",
+    "decimal",
+)
+
+METRICAS_COMPARATIVO_VALIDAS: tuple[str, ...] = (
+    "producao",
+    "faturamento",
+)
+
+_ALIASES_TIPO_DINAMICO: dict[str, str] = {
+    "barra": "barras",
+    "barras": "barras",
+    "barras_verticais": "barras",
+    "colunas": "barras",
+    "barra_horizontal": "barras_horizontais",
+    "barras_horizontais": "barras_horizontais",
+    "horizontal": "barras_horizontais",
+    "linha": "linhas",
+    "linhas": "linhas",
+    "evolucao": "linhas",
+    "dispersao": "dispersao",
+    "scatter": "dispersao",
+    "pontos": "dispersao",
+}
 
 ROTULOS_DIMENSAO: dict[str, str] = {
     "motivo_nao_execucao": "Motivo de Não Execução",
@@ -97,8 +136,39 @@ def _formatar_numero(valor: int) -> str:
 
 
 def _formatar_brl(valor: float) -> str:
-    texto = f"{float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"R$ {texto}"
+    num = float(valor)
+    sinal = "-" if num < 0 else ""
+    texto = f"{abs(num):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sinal}R$ {texto}"
+
+
+def _formatar_valor_dinamico(valor: float, formato: str) -> str:
+    num = float(valor)
+    if formato == "moeda":
+        return _formatar_brl(num)
+    if formato == "percentual":
+        return f"{num:.1f}%".replace(".", ",")
+    if formato == "decimal":
+        return f"{num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    if abs(num - round(num)) < 1e-6:
+        return _formatar_numero(int(round(num)))
+    return f"{num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _formatar_delta_comparativo(valor: float, metrica: str) -> str:
+    num = float(valor)
+    prefixo = "+" if num > 0 else ""
+    if metrica == "faturamento":
+        return f"{prefixo}{_formatar_brl(num)}"
+    return f"{prefixo}{_formatar_numero(int(round(num)))} OS"
+
+
+def _tooltip_format_altair(formato: str) -> str:
+    if formato in {"moeda", "decimal"}:
+        return ",.2f"
+    if formato == "percentual":
+        return ".1f"
+    return ","
 
 
 def _classificar_faixa_atingimento(percentual: float, os_realizadas: int) -> str:
@@ -128,6 +198,9 @@ def gerar_especificacao_grafico(
     top_n: int | None = None,
     dimensao: str | None = None,
     filtro_meta: str = "todos",
+    ciclo_base: str | None = None,
+    ciclo_comparado: str | None = None,
+    metrica_comparativo: str = "producao",
 ) -> tuple[dict[str, Any], EspecificacaoGrafico | None]:
     """Consulta a fonte determinística e monta o payload JSON (LLM) + EspecificacaoGrafico."""
     tipo_norm = normalizar_chave_texto(tipo).replace(" ", "_")
@@ -643,7 +716,125 @@ def gerar_especificacao_grafico(
             spec,
         )
 
-    # 6. Produção por Dimensão (cidade, bairro, tipo_atividade, origem)
+    # 6. Comparativo Divergente entre Dois Ciclos (Altas vs. Quedas por Equipe)
+    if tipo_norm == "comparativo_ciclos":
+        if caminho_banco is None:
+            return {
+                "gerado": False,
+                "erro": "Gráfico comparativo entre ciclos requer o banco DuckDB conectado.",
+            }, None
+
+        metrica_norm = normalizar_chave_texto(metrica_comparativo or "producao").replace(" ", "_")
+        if metrica_norm in {"os", "os_realizadas", "producao"}:
+            metrica_norm = "producao"
+        elif metrica_norm in {"valor", "receita", "faturamento"}:
+            metrica_norm = "faturamento"
+        else:
+            return {
+                "gerado": False,
+                "erro": (
+                    f"Métrica comparativa '{metrica_comparativo}' inválida. "
+                    f"Use: {', '.join(METRICAS_COMPARATIVO_VALIDAS)}."
+                ),
+            }, None
+
+        limite_lado = max(1, min(int(top_n or 10), 20))
+        res_comp = comparar_ciclos_banco(
+            caminho_banco,
+            ciclo_base=ciclo_base,
+            ciclo_comparado=ciclo_comparado or ciclo,
+            top_n=limite_lado,
+            deduplicar_os=deduplicar_os,
+        )
+        if not res_comp.get("encontrado"):
+            return {"gerado": False, **res_comp}, None
+
+        if metrica_norm == "faturamento":
+            altas = list(res_comp["maiores_altas_faturamento"])
+            quedas = list(res_comp["maiores_quedas_faturamento"])
+            chave_delta = "delta_valor"
+            chave_base = "valor_base"
+            chave_atual = "valor_comparado"
+            chave_pct = "variacao_valor_pct"
+            rotulo_metrica = "Faturamento (R$)"
+        else:
+            altas = list(res_comp["maiores_altas_producao"])
+            quedas = list(res_comp["maiores_quedas_producao"])
+            chave_delta = "delta_os"
+            chave_base = "os_base"
+            chave_atual = "os_comparado"
+            chave_pct = "variacao_os_pct"
+            rotulo_metrica = "Produção (OS)"
+
+        combinados = altas + sorted(quedas, key=lambda x: (-x[chave_delta], x["equipe"]))
+        if not combinados:
+            return {
+                "gerado": False,
+                "ciclo_base": res_comp["ciclo_base"],
+                "ciclo_comparado": res_comp["ciclo_comparado"],
+                "erro": (
+                    f"Nenhuma variação de {metrica_norm} entre {res_comp['ciclo_base']} e "
+                    f"{res_comp['ciclo_comparado']} para equipes ativas nos dois ciclos."
+                ),
+            }, None
+
+        dados_chart = [
+            {
+                "equipe": item["equipe"],
+                "tipo_veiculo": item["tipo_veiculo"],
+                "valor_base": item[chave_base],
+                "valor_comparado": item[chave_atual],
+                "delta": float(item[chave_delta]),
+                "variacao_pct": item[chave_pct],
+                "dias_base": int(item["dias_trabalhados_base"]),
+                "dias_comparado": int(item["dias_trabalhados_comparado"]),
+                "direcao": "Alta" if float(item[chave_delta]) >= 0 else "Queda",
+                "rotulo": _formatar_delta_comparativo(float(item[chave_delta]), metrica_norm),
+            }
+            for item in combinados
+        ]
+        # Ordena da maior alta (topo) até a maior queda (base)
+        dados_chart.sort(key=lambda x: (-x["delta"], x["equipe"]))
+
+        c_base = res_comp["ciclo_base"]
+        c_comp = res_comp["ciclo_comparado"]
+        var_g = res_comp["resumo_geral"]["variacao"]
+        resumo_delta_txt = (
+            f"Variação geral: {_formatar_delta_comparativo(var_g['delta_valor_total'], 'faturamento')}"
+            if metrica_norm == "faturamento"
+            else f"Variação geral: {_formatar_delta_comparativo(var_g['delta_os'], 'producao')}"
+        )
+        spec = EspecificacaoGrafico(
+            tipo="comparativo_ciclos",
+            titulo=f"Maiores Altas e Quedas de {rotulo_metrica} — {c_base} → {c_comp}",
+            subtitulo=(
+                f"Top {len(altas)} alta(s) e Top {len(quedas)} queda(s) entre equipes ativas nos dois ciclos | "
+                f"{resumo_delta_txt} | Improdutividade: {var_g['delta_taxa_improdutividade_pp']:+.2f} p.p."
+            ),
+            dados=dados_chart,
+            metadados={
+                "ciclo_base": c_base,
+                "ciclo_comparado": c_comp,
+                "metrica": metrica_norm,
+                "rotulo_metrica": rotulo_metrica,
+            },
+        )
+        return (
+            {
+                "gerado": True,
+                "tipo": "comparativo_ciclos",
+                "metrica": metrica_norm,
+                "titulo": spec.titulo,
+                "ciclo_base": c_base,
+                "ciclo_comparado": c_comp,
+                "variacao_geral": var_g,
+                "total_equipes_exibidas": len(dados_chart),
+                "itens": dados_chart,
+            },
+            spec,
+        )
+
+    # 7. Produção por Dimensão (cidade, bairro, tipo_atividade, origem)
     dim_alvo = normalizar_chave_texto(dimensao or "cidade").replace(" ", "_")
     if dim_alvo not in DIMENSOES_GRAFICO_PERMITIDAS:
         return (
@@ -716,6 +907,288 @@ def gerar_especificacao_grafico(
         },
         spec,
     )
+
+
+def _resolver_coluna_resultado(nome_solicitado: str | None, colunas: list[str]) -> str | None:
+    """Resolve um nome de coluna do resultado SQL (exato ou case-insensitive)."""
+    if not nome_solicitado or not str(nome_solicitado).strip():
+        return None
+    alvo = str(nome_solicitado).strip()
+    if alvo in colunas:
+        return alvo
+    mapa_lower = {c.lower(): c for c in colunas}
+    return mapa_lower.get(alvo.lower())
+
+
+def gerar_grafico_dinamico_sql(
+    caminho_banco: Path | str,
+    *,
+    sql: str,
+    tipo_grafico: str,
+    titulo: str,
+    coluna_x: str,
+    coluna_y: str,
+    coluna_cor: str | None = None,
+    coluna_rotulo: str | None = None,
+    titulo_x: str | None = None,
+    titulo_y: str | None = None,
+    formato_y: str = "numero",
+    formato_x: str = "auto",
+    ordenar_por_y: bool = False,
+    limite_linhas: int = 50,
+) -> tuple[dict[str, Any], EspecificacaoGrafico | None]:
+    """Executa uma consulta DuckDB SQL segura (read-only + LGPD-safe) e monta gráfico dinâmico.
+
+    Suporta:
+    - `barras`: gráfico de barras verticais (com séries agrupadas opcionais via `coluna_cor`).
+    - `barras_horizontais`: gráfico de barras horizontais (ideal para rankings e rótulos longos).
+    - `linhas`: evolução/tendência em linha com marcadores (com multi-séries via `coluna_cor`).
+    - `dispersao`: gráfico de dispersão (X e Y quantitativos, com `coluna_cor` e `coluna_rotulo`).
+    """
+    tipo_chave = normalizar_chave_texto(tipo_grafico).replace(" ", "_")
+    tipo_canon = _ALIASES_TIPO_DINAMICO.get(tipo_chave)
+    if tipo_canon is None:
+        return (
+            {
+                "gerado": False,
+                "erro": (
+                    f"Tipo de gráfico dinâmico '{tipo_grafico}' inválido. "
+                    f"Tipos suportados: {', '.join(TIPOS_GRAFICO_DINAMICO)}."
+                ),
+            },
+            None,
+        )
+
+    fmt_y_chave = normalizar_chave_texto(formato_y or "numero").replace(" ", "_")
+    if fmt_y_chave not in FORMATOS_VALOR_GRAFICO:
+        fmt_y_chave = "numero"
+
+    fmt_x_chave = normalizar_chave_texto(formato_x or "auto").replace(" ", "_")
+    if fmt_x_chave not in (*FORMATOS_VALOR_GRAFICO, "auto"):
+        fmt_x_chave = "auto"
+
+    limite_efetivo = max(1, min(int(limite_linhas or 50), LIMITE_LINHAS_SQL_MAXIMO))
+    res_sql = consultar_sql_analitico_banco(
+        caminho_banco,
+        sql=sql,
+        limite_linhas=limite_efetivo,
+    )
+    if not res_sql.get("encontrado"):
+        return {"gerado": False, **res_sql}, None
+
+    colunas: list[str] = list(res_sql.get("colunas") or [])
+    linhas: list[dict[str, Any]] = list(res_sql.get("linhas") or [])
+    if not linhas:
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": "A consulta SQL não retornou nenhuma linha para gerar o gráfico.",
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    col_x = _resolver_coluna_resultado(coluna_x, colunas)
+    col_y = _resolver_coluna_resultado(coluna_y, colunas)
+    if col_x is None or col_y is None:
+        faltando = []
+        if col_x is None:
+            faltando.append(f"coluna_x='{coluna_x}'")
+        if col_y is None:
+            faltando.append(f"coluna_y='{coluna_y}'")
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": (
+                    f"Coluna(s) não encontrada(s) no resultado SQL: {', '.join(faltando)}. "
+                    f"Colunas disponíveis: {', '.join(colunas)}."
+                ),
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    col_cor = _resolver_coluna_resultado(coluna_cor, colunas) if coluna_cor else None
+    if coluna_cor and col_cor is None:
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": (
+                    f"coluna_cor='{coluna_cor}' não encontrada no resultado SQL. "
+                    f"Colunas disponíveis: {', '.join(colunas)}."
+                ),
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    col_rotulo = _resolver_coluna_resultado(coluna_rotulo, colunas) if coluna_rotulo else None
+    if coluna_rotulo and col_rotulo is None:
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": (
+                    f"coluna_rotulo='{coluna_rotulo}' não encontrada no resultado SQL. "
+                    f"Colunas disponíveis: {', '.join(colunas)}."
+                ),
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    df_res = pd.DataFrame(linhas)
+    serie_y_num = pd.to_numeric(df_res[col_y], errors="coerce")
+    if serie_y_num.notna().sum() == 0:
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": (
+                    f"A coluna Y '{col_y}' não possui valores numéricos válidos para plotagem."
+                ),
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    df_res = df_res.copy()
+    df_res[col_y] = serie_y_num
+    mascara_valida = df_res[col_y].notna() & df_res[col_x].notna()
+
+    if tipo_canon == "dispersao":
+        serie_x_num = pd.to_numeric(df_res[col_x], errors="coerce")
+        if serie_x_num.notna().sum() == 0:
+            return (
+                {
+                    "gerado": False,
+                    "encontrado": False,
+                    "erro": (
+                        f"Gráfico de dispersão exige valores numéricos em coluna_x ('{col_x}')."
+                    ),
+                    "sql_executado": res_sql.get("sql_executado", ""),
+                    "colunas": colunas,
+                },
+                None,
+            )
+        df_res[col_x] = serie_x_num
+        mascara_valida = mascara_valida & df_res[col_x].notna()
+
+    df_res = df_res.loc[mascara_valida].copy()
+    if df_res.empty:
+        return (
+            {
+                "gerado": False,
+                "encontrado": False,
+                "erro": "Todos os registros retornados têm valores nulos nos eixos X/Y.",
+                "sql_executado": res_sql.get("sql_executado", ""),
+                "colunas": colunas,
+            },
+            None,
+        )
+
+    if ordenar_por_y and tipo_canon in {"barras", "barras_horizontais"}:
+        df_res = df_res.sort_values(by=col_y, ascending=False, kind="mergesort")
+
+    dados_finais: list[dict[str, Any]] = []
+    for rec in df_res.to_dict(orient="records"):
+        limpo = {}
+        for k, v in rec.items():
+            if isinstance(v, float) and pd.isna(v):
+                limpo[k] = None
+            elif isinstance(v, float):
+                limpo[k] = round(v, 4)
+            else:
+                limpo[k] = v
+        dados_finais.append(limpo)
+
+    vals_y = df_res[col_y].astype(float)
+    resumo_stats = {
+        "total_pontos": int(len(df_res)),
+        "y_min": round(float(vals_y.min()), 4),
+        "y_max": round(float(vals_y.max()), 4),
+        "y_media": round(float(vals_y.mean()), 4),
+        "y_mediana": round(float(vals_y.median()), 4),
+        "y_soma": round(float(vals_y.sum()), 4),
+    }
+
+    rotulos_tipo = {
+        "barras": "Barras",
+        "barras_horizontais": "Barras horizontais",
+        "linhas": "Linhas",
+        "dispersao": "Dispersão",
+    }
+    titulo_limpo = str(titulo or "").strip() or f"Gráfico Dinâmico ({rotulos_tipo[tipo_canon]})"
+    tx = str(titulo_x).strip() if titulo_x and str(titulo_x).strip() else col_x
+    ty = str(titulo_y).strip() if titulo_y and str(titulo_y).strip() else col_y
+    aviso_trunc = " | ⚠️ resultado limitado" if res_sql.get("truncado") else ""
+    subtitulo = (
+        f"Gráfico dinâmico ({rotulos_tipo[tipo_canon]}) sobre consulta SQL analítica LGPD-safe | "
+        f"{len(dados_finais)} registro(s) | {res_sql.get('duracao_ms', 0)} ms{aviso_trunc}"
+    )
+
+    spec = EspecificacaoGrafico(
+        tipo="dinamico",
+        titulo=titulo_limpo,
+        subtitulo=subtitulo,
+        dados=dados_finais,
+        metadados={
+            "tipo_grafico": tipo_canon,
+            "coluna_x": col_x,
+            "coluna_y": col_y,
+            "coluna_cor": col_cor,
+            "coluna_rotulo": col_rotulo,
+            "titulo_x": tx,
+            "titulo_y": ty,
+            "formato_y": fmt_y_chave,
+            "formato_x": fmt_x_chave,
+            "colunas": colunas,
+            "sql_executado": res_sql.get("sql_executado", ""),
+            "duracao_ms": res_sql.get("duracao_ms", 0),
+            "truncado": bool(res_sql.get("truncado")),
+        },
+    )
+
+    # Limita linhas devolvidas no payload JSON do LLM para não inflar tokens em scatter grande,
+    # mantendo 100% dos pontos em `spec.dados` para renderização no Streamlit.
+    max_payload_linhas = 40
+    payload_llm: dict[str, Any] = {
+        "gerado": True,
+        "encontrado": True,
+        "bloqueado_seguranca": False,
+        "tipo": "dinamico",
+        "tipo_grafico": tipo_canon,
+        "titulo": titulo_limpo,
+        "coluna_x": col_x,
+        "coluna_y": col_y,
+        "coluna_cor": col_cor,
+        "coluna_rotulo": col_rotulo,
+        "formato_y": fmt_y_chave,
+        "sql_executado": res_sql.get("sql_executado", ""),
+        "limite_aplicado": res_sql.get("limite_aplicado", limite_efetivo),
+        "colunas": colunas,
+        "total_linhas_retornadas": len(dados_finais),
+        "truncado": bool(res_sql.get("truncado")),
+        "duracao_ms": res_sql.get("duracao_ms", 0),
+        "resumo_estatistico": resumo_stats,
+        "linhas": dados_finais[:max_payload_linhas],
+    }
+    if len(dados_finais) > max_payload_linhas:
+        payload_llm["linhas_exibidas_no_payload"] = max_payload_linhas
+        payload_llm["observacao_amostra"] = (
+            f"O gráfico exibe todos os {len(dados_finais)} pontos retornados; "
+            f"este retorno traz uma amostra dos primeiros {max_payload_linhas} registros e o resumo estatístico."
+        )
+
+    return payload_llm, spec
 
 
 def _altura_barras_horizontais(qtd_itens: int) -> int:
@@ -880,11 +1353,396 @@ def construir_paineis_metas(spec: EspecificacaoGrafico) -> dict[str, alt.Chart |
     }
 
 
+def _calcular_dominio_numerico(
+    valores: pd.Series,
+    *,
+    incluir_zero: bool = True,
+    margem: float = 0.24,
+) -> list[float]:
+    """Calcula domínio numérico com folga para rótulos, suportando valores negativos e zeros."""
+    vals = pd.to_numeric(valores, errors="coerce").dropna()
+    if vals.empty:
+        return [0.0, 1.0]
+    vmin = float(vals.min())
+    vmax = float(vals.max())
+    lo = min(0.0, vmin) if incluir_zero else vmin
+    hi = max(0.0, vmax) if incluir_zero else vmax
+    span = max(hi - lo, abs(hi), abs(lo), 1.0)
+    pad = span * margem
+
+    if lo < 0 or not incluir_zero:
+        lo -= pad
+    if hi > 0 or not incluir_zero:
+        hi += pad
+    if lo == hi:
+        lo -= 1.0
+        hi += 1.0
+    return [round(lo, 4), round(hi, 4)]
+
+
+def _construir_grafico_dinamico(spec: EspecificacaoGrafico) -> alt.Chart | alt.LayerChart:
+    """Renderiza gráfico Altair/Vega-Lite dinâmico (`barras`, `barras_horizontais`, `linhas`, `dispersao`)."""
+    meta = spec.metadados
+    tipo_graf = str(meta.get("tipo_grafico") or "barras")
+    col_x = str(meta["coluna_x"])
+    col_y = str(meta["coluna_y"])
+    col_cor = meta.get("coluna_cor")
+    col_rotulo = meta.get("coluna_rotulo")
+    titulo_x = str(meta.get("titulo_x") or col_x)
+    titulo_y = str(meta.get("titulo_y") or col_y)
+    formato_y = str(meta.get("formato_y") or "numero")
+    formato_x = str(meta.get("formato_x") or "auto")
+
+    df_orig = pd.DataFrame(spec.dados)
+    if df_orig.empty:
+        raise ValueError("Especificação de gráfico dinâmico sem dados.")
+
+    # Usa aliases internos seguros (`_x`, `_y`, `_cor`, `_rotulo`, `_txt`) para blindar contra
+    # nomes de coluna SQL contendo pontos, espaços ou caracteres especiais do Vega-Lite.
+    df_plot = pd.DataFrame()
+    if tipo_graf == "dispersao":
+        df_plot["_x"] = pd.to_numeric(df_orig[col_x], errors="coerce")
+    else:
+        df_plot["_x"] = df_orig[col_x].astype(str)
+    df_plot["_y"] = pd.to_numeric(df_orig[col_y], errors="coerce")
+    df_plot["_txt"] = df_plot["_y"].map(lambda v: _formatar_valor_dinamico(float(v), formato_y))
+
+    if col_cor:
+        df_plot["_cor"] = df_orig[col_cor].fillna("(Vazio)").astype(str)
+    if col_rotulo:
+        df_plot["_rotulo"] = df_orig[col_rotulo].fillna("").astype(str)
+
+    # Colunas extras do SQL entram no tooltip com aliases internos seguros
+    colunas_usadas = {col_x, col_y}
+    if col_cor:
+        colunas_usadas.add(col_cor)
+    if col_rotulo:
+        colunas_usadas.add(col_rotulo)
+
+    extras_tooltip: list[alt.Tooltip] = []
+    idx_extra = 0
+    for col_extra in df_orig.columns:
+        if col_extra in colunas_usadas or idx_extra >= 4:
+            continue
+        alias_e = f"_extra_{idx_extra}"
+        df_plot[alias_e] = df_orig[col_extra]
+        if pd.api.types.is_numeric_dtype(df_orig[col_extra]):
+            extras_tooltip.append(alt.Tooltip(f"{alias_e}:Q", title=str(col_extra), format=",.2f"))
+        else:
+            extras_tooltip.append(alt.Tooltip(f"{alias_e}:N", title=str(col_extra)))
+        idx_extra += 1
+
+    tooltips: list[alt.Tooltip] = []
+    if col_rotulo:
+        tooltips.append(alt.Tooltip("_rotulo:N", title=str(col_rotulo)))
+    if tipo_graf == "dispersao":
+        fmt_x_eff = formato_x if formato_x != "auto" else "decimal"
+        tooltips.append(alt.Tooltip("_x:Q", title=titulo_x, format=_tooltip_format_altair(fmt_x_eff)))
+    else:
+        tooltips.append(alt.Tooltip("_x:N", title=titulo_x))
+    tooltips.append(alt.Tooltip("_y:Q", title=titulo_y, format=_tooltip_format_altair(formato_y)))
+    if col_cor:
+        tooltips.append(alt.Tooltip("_cor:N", title=str(col_cor)))
+    tooltips.extend(extras_tooltip)
+
+    tem_negativos = bool((df_plot["_y"] < 0).any())
+    tem_positivos = bool((df_plot["_y"] > 0).any())
+    cruza_zero = tem_negativos and tem_positivos
+
+    # 1. Dispersão (Scatter Plot: X quantitativo x Y quantitativo)
+    if tipo_graf == "dispersao":
+        dom_x = _calcular_dominio_numerico(df_plot["_x"], incluir_zero=False, margem=0.10)
+        dom_y = _calcular_dominio_numerico(df_plot["_y"], incluir_zero=False, margem=0.12)
+        enc_pts: dict[str, Any] = {
+            "x": alt.X("_x:Q", title=titulo_x, scale=alt.Scale(domain=dom_x, zero=False)),
+            "y": alt.Y("_y:Q", title=titulo_y, scale=alt.Scale(domain=dom_y, zero=False)),
+            "tooltip": tooltips,
+        }
+        if col_cor:
+            enc_pts["color"] = alt.Color(
+                "_cor:N",
+                title=str(col_cor),
+                legend=alt.Legend(orient="top"),
+            )
+            pontos = alt.Chart(df_plot).mark_circle(size=90, opacity=0.82).encode(**enc_pts)
+        else:
+            pontos = alt.Chart(df_plot).mark_circle(size=90, opacity=0.82, color="#3b82f6").encode(
+                **enc_pts
+            )
+
+        camadas: list[alt.Chart] = [pontos]
+        if col_rotulo and len(df_plot) <= 20:
+            rotulos = (
+                alt.Chart(df_plot)
+                .mark_text(align="left", dx=7, dy=-4, fontSize=10, color="#cbd5e1")
+                .encode(
+                    x=alt.X("_x:Q", scale=alt.Scale(domain=dom_x, zero=False)),
+                    y=alt.Y("_y:Q", scale=alt.Scale(domain=dom_y, zero=False)),
+                    text="_rotulo:N",
+                )
+            )
+            camadas.append(rotulos)
+        else:
+            # Adiciona linha sutil de mediana em Y para referência visual executiva
+            med_y = float(df_plot["_y"].median())
+            regra_med = (
+                alt.Chart(pd.DataFrame([{"med_y": med_y, "ref": f"Mediana {titulo_y}: {_formatar_valor_dinamico(med_y, formato_y)}"}]))
+                .mark_rule(strokeDash=[5, 4], strokeWidth=1.5, color="#f59e0b", opacity=0.7)
+                .encode(y="med_y:Q", tooltip=[alt.Tooltip("ref:N", title="Referência")])
+            )
+            camadas.append(regra_med)
+
+        return alt.layer(*camadas).properties(title=spec.titulo, height=400).interactive()
+
+    # Preserva a ordem exata retornada pela query SQL
+    ordem_x = list(dict.fromkeys(df_plot["_x"].tolist()))
+    dom_y = _calcular_dominio_numerico(df_plot["_y"], incluir_zero=True, margem=0.22)
+
+    # 2. Linhas (Série única ou multi-séries via `coluna_cor`)
+    if tipo_graf == "linhas":
+        enc_linha: dict[str, Any] = {
+            "x": alt.X("_x:N", sort=ordem_x, title=titulo_x, axis=alt.Axis(labelAngle=-25)),
+            "y": alt.Y("_y:Q", title=titulo_y, scale=alt.Scale(domain=dom_y)),
+        }
+        enc_ponto: dict[str, Any] = {
+            "x": alt.X("_x:N", sort=ordem_x),
+            "y": alt.Y("_y:Q", scale=alt.Scale(domain=dom_y)),
+            "tooltip": tooltips,
+        }
+        if col_cor:
+            cor_enc = alt.Color("_cor:N", title=str(col_cor), legend=alt.Legend(orient="top"))
+            enc_linha["color"] = cor_enc
+            enc_ponto["color"] = cor_enc
+            linha = alt.Chart(df_plot).mark_line(strokeWidth=2.5).encode(**enc_linha)
+            pontos = alt.Chart(df_plot).mark_circle(size=75).encode(**enc_ponto)
+        else:
+            linha = alt.Chart(df_plot).mark_line(strokeWidth=2.5, color="#3b82f6").encode(**enc_linha)
+            pontos = alt.Chart(df_plot).mark_circle(size=75, color="#60a5fa").encode(**enc_ponto)
+
+        camadas_l: list[alt.Chart] = [linha, pontos]
+        if cruza_zero:
+            camadas_l.append(
+                alt.Chart(pd.DataFrame([{"z": 0.0}]))
+                .mark_rule(color="#94a3b8", strokeDash=[4, 4], strokeWidth=1.2)
+                .encode(y="z:Q")
+            )
+        if not col_cor and len(df_plot) <= 20:
+            rotulos = (
+                alt.Chart(df_plot)
+                .mark_text(dy=-10, fontSize=11, fontWeight="bold", color="#60a5fa")
+                .encode(
+                    x=alt.X("_x:N", sort=ordem_x),
+                    y=alt.Y("_y:Q", scale=alt.Scale(domain=dom_y)),
+                    text="_txt:N",
+                )
+            )
+            camadas_l.append(rotulos)
+
+        return (
+            alt.layer(*camadas_l)
+            .properties(title=spec.titulo, height=380)
+            .configure_axis(labelLimit=220)
+        )
+
+    # 3. Barras Horizontais
+    if tipo_graf == "barras_horizontais":
+        altura = _altura_barras_horizontais(len(ordem_x))
+        eh_agrupado = bool(col_cor and df_plot["_x"].duplicated().any())
+        escala_x = alt.Scale(domain=dom_y)
+
+        enc_bh: dict[str, Any] = {
+            "y": alt.Y("_x:N", sort=ordem_x, title=titulo_x),
+            "x": alt.X("_y:Q", title=titulo_y, scale=escala_x),
+            "tooltip": tooltips,
+        }
+        if col_cor:
+            enc_bh["color"] = alt.Color("_cor:N", title=str(col_cor), legend=alt.Legend(orient="top"))
+            if eh_agrupado:
+                enc_bh["yOffset"] = alt.YOffset("_cor:N")
+            barras_h = alt.Chart(df_plot).mark_bar(cornerRadiusEnd=4).encode(**enc_bh)
+        else:
+            barras_h = alt.Chart(df_plot).mark_bar(cornerRadiusEnd=4, color="#3b82f6").encode(**enc_bh)
+
+        camadas_bh: list[alt.Chart] = [barras_h]
+        if cruza_zero or tem_negativos:
+            camadas_bh.append(
+                alt.Chart(pd.DataFrame([{"z": 0.0}]))
+                .mark_rule(color="#94a3b8", strokeWidth=1.4)
+                .encode(x="z:Q")
+            )
+
+        if not eh_agrupado and len(df_plot) <= 30:
+            df_pos = df_plot[df_plot["_y"] >= 0]
+            df_neg = df_plot[df_plot["_y"] < 0]
+            if not df_pos.empty:
+                camadas_bh.append(
+                    alt.Chart(df_pos)
+                    .mark_text(align="left", baseline="middle", dx=6, fontSize=11, fontWeight="bold", color="#60a5fa")
+                    .encode(
+                        y=alt.Y("_x:N", sort=ordem_x),
+                        x=alt.X("_y:Q", scale=escala_x),
+                        text="_txt:N",
+                    )
+                )
+            if not df_neg.empty:
+                camadas_bh.append(
+                    alt.Chart(df_neg)
+                    .mark_text(align="right", baseline="middle", dx=-6, fontSize=11, fontWeight="bold", color="#f87171")
+                    .encode(
+                        y=alt.Y("_x:N", sort=ordem_x),
+                        x=alt.X("_y:Q", scale=escala_x),
+                        text="_txt:N",
+                    )
+                )
+
+        return (
+            alt.layer(*camadas_bh)
+            .properties(title=spec.titulo, height=altura)
+            .configure_axis(labelLimit=260)
+        )
+
+    # 4. Barras Verticais (padrão `barras`)
+    eh_agrupado = bool(col_cor and df_plot["_x"].duplicated().any())
+    escala_y = alt.Scale(domain=dom_y)
+    angulo_x = -25 if (len(ordem_x) > 5 or any(len(lbl) > 12 for lbl in ordem_x)) else 0
+
+    enc_bv: dict[str, Any] = {
+        "x": alt.X("_x:N", sort=ordem_x, title=titulo_x, axis=alt.Axis(labelAngle=angulo_x)),
+        "y": alt.Y("_y:Q", title=titulo_y, scale=escala_y),
+        "tooltip": tooltips,
+    }
+    if col_cor:
+        enc_bv["color"] = alt.Color("_cor:N", title=str(col_cor), legend=alt.Legend(orient="top"))
+        if eh_agrupado:
+            enc_bv["xOffset"] = alt.XOffset("_cor:N")
+        barras_v = (
+            alt.Chart(df_plot)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+            .encode(**enc_bv)
+        )
+    else:
+        barras_v = (
+            alt.Chart(df_plot)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color="#3b82f6")
+            .encode(**enc_bv)
+        )
+
+    camadas_bv: list[alt.Chart] = [barras_v]
+    if cruza_zero or tem_negativos:
+        camadas_bv.append(
+            alt.Chart(pd.DataFrame([{"z": 0.0}]))
+            .mark_rule(color="#94a3b8", strokeWidth=1.4)
+            .encode(y="z:Q")
+        )
+
+    if not eh_agrupado and len(df_plot) <= 25:
+        df_pos = df_plot[df_plot["_y"] >= 0]
+        df_neg = df_plot[df_plot["_y"] < 0]
+        if not df_pos.empty:
+            camadas_bv.append(
+                alt.Chart(df_pos)
+                .mark_text(dy=-8, fontSize=11, fontWeight="bold", color="#60a5fa")
+                .encode(
+                    x=alt.X("_x:N", sort=ordem_x),
+                    y=alt.Y("_y:Q", scale=escala_y),
+                    text="_txt:N",
+                )
+            )
+        if not df_neg.empty:
+            camadas_bv.append(
+                alt.Chart(df_neg)
+                .mark_text(dy=12, fontSize=11, fontWeight="bold", color="#f87171")
+                .encode(
+                    x=alt.X("_x:N", sort=ordem_x),
+                    y=alt.Y("_y:Q", scale=escala_y),
+                    text="_txt:N",
+                )
+            )
+
+    return (
+        alt.layer(*camadas_bv)
+        .properties(title=spec.titulo, height=380)
+        .configure_axis(labelLimit=220)
+    )
+
+
 def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.LayerChart:
     """Constrói o objeto Altair/Vega-Lite interativo a partir de uma EspecificacaoGrafico."""
     df_plot = pd.DataFrame(spec.dados)
     if df_plot.empty:
         raise ValueError("Especificação de gráfico sem dados para renderizar.")
+
+    if spec.tipo == "dinamico":
+        return _construir_grafico_dinamico(spec)
+
+    if spec.tipo == "comparativo_ciclos":
+        altura = _altura_barras_horizontais(len(df_plot))
+        ordem_equipes = df_plot["equipe"].tolist()
+        dom_x = _calcular_dominio_numerico(df_plot["delta"], incluir_zero=True, margem=0.30)
+        escala_x = alt.Scale(domain=dom_x)
+        metrica = str(spec.metadados.get("metrica") or "producao")
+        rotulo_m = str(spec.metadados.get("rotulo_metrica") or "Produção (OS)")
+        c_base = str(spec.metadados.get("ciclo_base") or "Base")
+        c_comp = str(spec.metadados.get("ciclo_comparado") or "Comparado")
+        fmt_val = ",.2f" if metrica == "faturamento" else ","
+
+        barras = (
+            alt.Chart(df_plot)
+            .mark_bar(cornerRadiusEnd=4)
+            .encode(
+                y=alt.Y("equipe:N", sort=ordem_equipes, title="Equipe"),
+                x=alt.X("delta:Q", title=f"Variação de {rotulo_m} ({c_base} → {c_comp})", scale=escala_x),
+                color=alt.Color(
+                    "direcao:N",
+                    title="Tendência",
+                    scale=alt.Scale(domain=["Alta", "Queda"], range=["#22c55e", "#ef4444"]),
+                    legend=alt.Legend(orient="top"),
+                ),
+                tooltip=[
+                    alt.Tooltip("equipe:N", title="Equipe"),
+                    alt.Tooltip("tipo_veiculo:N", title="Veículo"),
+                    alt.Tooltip("valor_base:Q", title=f"{c_base}", format=fmt_val),
+                    alt.Tooltip("valor_comparado:Q", title=f"{c_comp}", format=fmt_val),
+                    alt.Tooltip("delta:Q", title="Variação", format=fmt_val),
+                    alt.Tooltip("variacao_pct:Q", title="Variação (%)", format=".1f"),
+                    alt.Tooltip("dias_base:Q", title=f"Dias ({c_base})"),
+                    alt.Tooltip("dias_comparado:Q", title=f"Dias ({c_comp})"),
+                ],
+            )
+        )
+        regra_zero = (
+            alt.Chart(pd.DataFrame([{"z": 0.0}]))
+            .mark_rule(color="#94a3b8", strokeWidth=1.6)
+            .encode(x="z:Q")
+        )
+        camadas_comp: list[alt.Chart] = [barras, regra_zero]
+        df_pos = df_plot[df_plot["delta"] >= 0]
+        df_neg = df_plot[df_plot["delta"] < 0]
+        if not df_pos.empty:
+            camadas_comp.append(
+                alt.Chart(df_pos)
+                .mark_text(align="left", baseline="middle", dx=6, fontSize=11, fontWeight="bold", color="#4ade80")
+                .encode(
+                    y=alt.Y("equipe:N", sort=ordem_equipes),
+                    x=alt.X("delta:Q", scale=escala_x),
+                    text="rotulo:N",
+                )
+            )
+        if not df_neg.empty:
+            camadas_comp.append(
+                alt.Chart(df_neg)
+                .mark_text(align="right", baseline="middle", dx=-6, fontSize=11, fontWeight="bold", color="#f87171")
+                .encode(
+                    y=alt.Y("equipe:N", sort=ordem_equipes),
+                    x=alt.X("delta:Q", scale=escala_x),
+                    text="rotulo:N",
+                )
+            )
+        return (
+            alt.layer(*camadas_comp)
+            .properties(title=spec.titulo, height=altura)
+            .configure_axis(labelLimit=240)
+        )
 
     if spec.tipo == "metas_equipes":
         if spec.metadados.get("modo_visual") == "panorama_completo":
