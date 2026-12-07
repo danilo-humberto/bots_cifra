@@ -1,11 +1,13 @@
-"""Interface Streamlit do Bot Corte Sergipe com navegação limpa em 3 views.
+"""Interface Streamlit do Bot Corte Sergipe com navegação limpa em 4 views.
 
 Arquitetura visual:
-- Sidebar minimalista com 3 views principais:
+- Sidebar minimalista com 4 views principais:
     1. `💬 Chatbot Analítico`: experiência focada de conversa analítica + gráficos interativos.
     2. `📊 Produção & Metas`: painel tático com filtros combinados, KPIs clicáveis, tabela
        hierárquica Regional → Equipe com barra de meta, WhatsApp, PDF Mobile/A4 e cadastro rápido.
-    3. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
+    3. `🗺️ Mapa & Rota do Dia`: inteligência geoespacial local (Leaflet + DuckDB, LGPD-safe)
+       com modos Canvas/Clusters/Pinos, Rota Cronológica 1 → N e Seleção em Laço (CSV / PDF Mobile).
+    4. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
        cargas (novo ciclo / equipes / reconstrução), exportação consolidada (.csv/.xlsx),
        metas, editor da tabela de preços (`servicos_valores`), veículos e IA.
 """
@@ -58,6 +60,7 @@ from graficos import (
     construir_grafico_altair,
     construir_paineis_metas,
 )
+from mapa_rota import renderizar_view_mapa_rota
 from painel_producao import renderizar_view_producao_metas
 
 load_dotenv()
@@ -71,6 +74,7 @@ st.set_page_config(
 
 VIEW_CHAT = "chat"
 VIEW_PRODUCAO = "producao"
+VIEW_MAPA = "mapa"
 VIEW_PAINEL = "painel"
 
 
@@ -148,9 +152,10 @@ def _renderizar_sidebar() -> str:
         rotulos_views = {
             VIEW_CHAT: "💬 Chatbot Analítico",
             VIEW_PRODUCAO: "📊 Produção & Metas",
+            VIEW_MAPA: "🗺️ Mapa & Rota do Dia",
             VIEW_PAINEL: "⚙️ Painel & Configurações",
         }
-        opcoes_views = [VIEW_CHAT, VIEW_PRODUCAO, VIEW_PAINEL]
+        opcoes_views = [VIEW_CHAT, VIEW_PRODUCAO, VIEW_MAPA, VIEW_PAINEL]
         idx_atual = (
             opcoes_views.index(st.session_state["view_ativa"])
             if st.session_state["view_ativa"] in opcoes_views
@@ -1068,6 +1073,20 @@ def main() -> None:
             on_abrir_configuracoes=_abrir_cfg,
             on_banco_atualizado=_recarregar_resumo_banco,
             on_resetar_ia=_resetar_contexto_ia,
+        )
+    elif view_ativa == VIEW_MAPA:
+        banco_ativo_str = st.session_state["banco_ativo"]
+        caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
+
+        def _abrir_cfg_mapa() -> None:
+            st.session_state["view_ativa"] = VIEW_PAINEL
+            st.rerun()
+
+        renderizar_view_mapa_rota(
+            caminho_banco=caminho_banco,
+            resumo=st.session_state["resumo_banco"],
+            config_atual=st.session_state["config"],
+            on_abrir_configuracoes=_abrir_cfg_mapa,
         )
     else:
         _renderizar_view_painel()

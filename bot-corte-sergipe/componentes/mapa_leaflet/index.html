@@ -1,0 +1,1122 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mapa &amp; Rota do Dia — Bot Corte Sergipe</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
+    crossorigin=""
+  />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+    }
+    #map-wrapper {
+      position: relative;
+      width: 100%;
+      height: 620px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    #map {
+      width: 100%;
+      height: 100%;
+      background: #0f172a;
+    }
+    /* Overlay SVG para desenho livre do Laço sem interferência de pan/zoom */
+    #lasso-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 900;
+      display: none;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    #lasso-overlay.active {
+      display: block;
+    }
+    #lasso-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    /* Barra de ferramentas flutuante superior esquerda */
+    .map-toolbar {
+      position: absolute;
+      top: 10px;
+      left: 52px;
+      z-index: 950;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+    }
+    .tb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 34px;
+      padding: 0 12px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      transition: all 0.15s ease;
+    }
+    .tb-btn:hover {
+      background: rgba(30, 41, 59, 0.98);
+      border-color: rgba(56, 189, 248, 0.7);
+    }
+    .tb-btn.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #ffffff;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
+    }
+    .tb-btn.danger {
+      background: rgba(127, 29, 29, 0.92);
+      border-color: rgba(248, 113, 113, 0.6);
+    }
+    .tb-btn.danger:hover {
+      background: rgba(153, 27, 27, 0.98);
+    }
+    .tb-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 8px;
+      background: rgba(14, 116, 144, 0.94);
+      border: 1px solid #38bdf8;
+      color: #f0f9ff;
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+    .tb-hint {
+      position: absolute;
+      top: 52px;
+      left: 52px;
+      z-index: 950;
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: rgba(2, 132, 199, 0.95);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      display: none;
+    }
+    .tb-hint.visible {
+      display: block;
+    }
+    .tb-warn {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      z-index: 950;
+      max-width: 440px;
+      padding: 7px 11px;
+      border-radius: 8px;
+      background: rgba(180, 83, 9, 0.94);
+      border: 1px solid #fbbf24;
+      color: #fffbeb;
+      font-size: 11.5px;
+      font-weight: 500;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      display: none;
+    }
+    .tb-warn.visible {
+      display: block;
+    }
+    /* Legenda flutuante inferior direita */
+    .map-legend {
+      position: absolute;
+      bottom: 24px;
+      right: 10px;
+      z-index: 940;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.90);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #e2e8f0;
+      font-size: 11.5px;
+      line-height: 1.5;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      min-width: 195px;
+    }
+    .legend-title {
+      font-weight: 700;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .legend-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .legend-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.5);
+    }
+    .legend-count {
+      font-variant-numeric: tabular-nums;
+      color: #cbd5e1;
+      font-weight: 600;
+    }
+    /* Marcador numerado da Rota Cronológica do Dia */
+    .route-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    }
+    .route-pin.start {
+      width: 28px;
+      height: 28px;
+      font-size: 12px;
+      border: 3px solid #22c55e;
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.45), 0 2px 6px rgba(0, 0, 0, 0.6);
+    }
+    .route-pin.end {
+      width: 28px;
+      height: 28px;
+      font-size: 12px;
+      border: 3px solid #f43f5e;
+      box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.45), 0 2px 6px rgba(0, 0, 0, 0.6);
+    }
+    /* Popup limpo */
+    .leaflet-popup-content-wrapper {
+      border-radius: 10px;
+      background: #0f172a;
+      color: #f1f5f9;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .leaflet-popup-tip {
+      background: #0f172a;
+    }
+    .popup-box {
+      font-size: 12px;
+      line-height: 1.45;
+      min-width: 215px;
+      max-width: 285px;
+    }
+    .popup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .popup-os {
+      font-weight: 700;
+      font-size: 13px;
+      color: #f8fafc;
+    }
+    .popup-tag {
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+    }
+    .popup-row {
+      margin: 2px 0;
+      color: #cbd5e1;
+    }
+    .popup-row b {
+      color: #f8fafc;
+    }
+    .popup-maps-btn {
+      display: inline-block;
+      margin-top: 7px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff !important;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+    .popup-maps-btn:hover {
+      background: #1d4ed8;
+    }
+    /* Estilização do controle de camadas do Leaflet */
+    .leaflet-control-layers {
+      background: rgba(15, 23, 42, 0.92) !important;
+      color: #f1f5f9 !important;
+      border: 1px solid rgba(148, 163, 184, 0.35) !important;
+      border-radius: 8px !important;
+      font-size: 12px;
+    }
+    .leaflet-control-layers-expanded {
+      padding: 8px 12px !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="map-wrapper">
+    <div id="map"></div>
+
+    <!-- Overlay de captura para Seleção em Laço -->
+    <div id="lasso-overlay">
+      <svg id="lasso-svg">
+        <polygon
+          id="lasso-preview-poly"
+          points=""
+          fill="rgba(56, 189, 248, 0.22)"
+          stroke="#38bdf8"
+          stroke-width="2.5"
+          stroke-dasharray="6,4"
+        />
+      </svg>
+    </div>
+
+    <!-- Barra flutuante -->
+    <div class="map-toolbar">
+      <button id="btn-lasso" class="tb-btn" type="button" title="Circular pontos no mapa à mão livre">
+        ✏️ Selecionar em Laço
+      </button>
+      <button id="btn-clear-lasso" class="tb-btn danger" type="button" style="display:none;">
+        🧹 Limpar Laço
+      </button>
+      <button id="btn-fit" class="tb-btn" type="button" title="Centralizar nos pontos exibidos">
+        🎯 Enquadrar
+      </button>
+      <span id="lasso-badge" class="tb-badge" style="display:none;"></span>
+    </div>
+
+    <div id="lasso-hint" class="tb-hint">
+      Clique e arraste à mão livre para circular a região desejada (ESC cancela).
+    </div>
+
+    <div id="mode-warn" class="tb-warn"></div>
+
+    <!-- Legenda -->
+    <div class="map-legend" id="map-legend"></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" crossorigin=""></script>
+  <script>
+    (function () {
+      // -----------------------------------------------------------------------
+      // Ponte oficial Streamlit Components v1 (sem dependências externas)
+      // -----------------------------------------------------------------------
+      function sendMessageToStreamlit(type, data) {
+        window.parent.postMessage(
+          Object.assign({ isStreamlitMessage: true, type: type }, data || {}),
+          "*"
+        );
+      }
+
+      function setFrameHeight(height) {
+        sendMessageToStreamlit("streamlit:setFrameHeight", { height: height });
+      }
+
+      function setComponentValue(value) {
+        sendMessageToStreamlit("streamlit:setComponentValue", { value: value });
+      }
+
+      // -----------------------------------------------------------------------
+      // Metadados de categorias (mesma ordem de geo.ORDEM_CATEGORIAS)
+      // -----------------------------------------------------------------------
+      const CATS = [
+        { key: "suspensao_concluida", label: "Suspensão Concluída", color: "#3B82F6" },
+        { key: "religacao_concluida", label: "Religação Concluída", color: "#10B981" },
+        { key: "nao_concluido", label: "Não Concluído / Improd.", color: "#EF4444" },
+        { key: "fora_sla", label: "Fora do SLA", color: "#F59E0B" },
+        { key: "outros_concluidos", label: "Outros Concluídos", color: "#8B5CF6" }
+      ];
+
+      const SLA_LABELS = {
+        "1": "Dentro do SLA",
+        "0": "Fora do SLA",
+        "-1": "Sem SLA"
+      };
+
+      const MAX_PINS_MODE = 3000;
+
+      // -----------------------------------------------------------------------
+      // Estado do mapa
+      // -----------------------------------------------------------------------
+      let map = null;
+      let tileLayers = {};
+      let activeTileKey = "escuro";
+      let canvasRenderer = null;
+      let pointsLayer = null;
+      let routeLayer = null;
+      let lassoPolygonLayer = null;
+      let lassoHighlightLayer = null;
+
+      let currentPoints = [];       // Tuplas compactas: [idx, lat, lon, catIdx, ordem, os, hora, equipe, ativ, status, slaCode, bairro, cidade, motivo, veic, data, distAnt]
+      let currentRouteActive = false;
+      let currentRouteCoords = [];
+      let currentRenderMode = "canvas";
+      let canvasMarkers = [];
+      let lastCanvasRadius = null;
+      let lastCanvasWeight = null;
+      let lastDataHash = null;
+      let lastRenderMode = null;
+      let lastBaseLayerArg = null;
+      let lastClearToken = 0;
+      let eventSeq = 0;
+
+      // Estado do Laço
+      let lassoMode = false;
+      let lassoDrawing = false;
+      let lassoScreenPoints = [];
+      let lastLassoPolygonLatLng = null;
+
+      const wrapperEl = document.getElementById("map-wrapper");
+      const overlayEl = document.getElementById("lasso-overlay");
+      const previewPolyEl = document.getElementById("lasso-preview-poly");
+      const btnLasso = document.getElementById("btn-lasso");
+      const btnClearLasso = document.getElementById("btn-clear-lasso");
+      const btnFit = document.getElementById("btn-fit");
+      const badgeEl = document.getElementById("lasso-badge");
+      const hintEl = document.getElementById("lasso-hint");
+      const warnEl = document.getElementById("mode-warn");
+      const legendEl = document.getElementById("map-legend");
+
+      function escapeHtml(text) {
+        if (text === null || text === undefined) return "";
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function initMapIfNeeded() {
+        if (map) return;
+
+        if (typeof L === "undefined") {
+          document.getElementById("map").innerHTML =
+            '<div style="color:#f8fafc;padding:24px;font-size:14px;">⚠️ Não foi possível carregar a biblioteca Leaflet (verifique a conexão com a internet para carregar o mapa).</div>';
+          return;
+        }
+
+        map = L.map("map", {
+          center: [-10.9167, -37.05],
+          zoom: 9,
+          preferCanvas: true,
+          zoomControl: true
+        });
+
+        canvasRenderer = L.canvas({ padding: 0.5 });
+
+        const escuroBase = L.tileLayer(
+          "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+          {
+            maxNativeZoom: 16,
+            maxZoom: 20,
+            zIndex: 1,
+            attribution: "&copy; Esri, HERE, Garmin, OpenStreetMap"
+          }
+        );
+        const escuroLabels = L.tileLayer(
+          "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+          {
+            maxNativeZoom: 16,
+            maxZoom: 20,
+            zIndex: 2
+          }
+        );
+
+        tileLayers = {
+          escuro: L.layerGroup([escuroBase, escuroLabels]),
+          google_ruas: L.tileLayer(
+            "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}",
+            {
+              maxZoom: 21,
+              attribution: "&copy; Google Maps"
+            }
+          ),
+          satelite: L.tileLayer(
+            "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
+            {
+              maxZoom: 21,
+              attribution: "&copy; Google Satélite"
+            }
+          )
+        };
+
+        tileLayers.escuro.addTo(map);
+        activeTileKey = "escuro";
+
+        L.control
+          .layers(
+            {
+              "🌑 Escuro": tileLayers.escuro,
+              "🗺️ Google Ruas": tileLayers.google_ruas,
+              "🛰️ Satélite": tileLayers.satelite
+            },
+            {},
+            { position: "topright", collapsed: true }
+          )
+          .addTo(map);
+
+        map.on("baselayerchange", function (ev) {
+          if (ev.layer === tileLayers.escuro) activeTileKey = "escuro";
+          else if (ev.layer === tileLayers.google_ruas) activeTileKey = "google_ruas";
+          else if (ev.layer === tileLayers.satelite) activeTileKey = "satelite";
+        });
+
+        map.on("zoomend", updateCanvasMarkerSizes);
+
+        routeLayer = L.layerGroup().addTo(map);
+        lassoHighlightLayer = L.layerGroup().addTo(map);
+      }
+
+      function getCanvasStyleForZoom(zoom, totalPts) {
+        if (zoom >= 19) return { radius: 13, weight: 2.0 };
+        if (zoom >= 17) return { radius: 10.5, weight: 1.8 };
+        if (zoom >= 15) return { radius: 8.5, weight: 1.5 };
+        if (zoom >= 13) return { radius: 6.8, weight: 1.2 };
+        if (zoom >= 11) return { radius: 5.5, weight: 0.9 };
+        return {
+          radius: totalPts > 15000 ? 4.5 : 5.5,
+          weight: totalPts > 15000 ? 0.5 : 1.0
+        };
+      }
+
+      function updateCanvasMarkerSizes() {
+        if (!map) return;
+        const z = map.getZoom();
+        const style = getCanvasStyleForZoom(z, canvasMarkers.length || currentPoints.length);
+
+        if (currentRenderMode === "canvas" && !currentRouteActive && canvasMarkers.length > 0) {
+          if (style.radius !== lastCanvasRadius || style.weight !== lastCanvasWeight) {
+            lastCanvasRadius = style.radius;
+            lastCanvasWeight = style.weight;
+            for (let i = 0; i < canvasMarkers.length; i++) {
+              const cm = canvasMarkers[i];
+              cm.options.radius = style.radius;
+              cm.options.weight = style.weight;
+              cm._radius = style.radius;
+              if (typeof cm._updateBounds === "function") {
+                cm._updateBounds();
+              }
+            }
+            if (canvasRenderer && typeof canvasRenderer._redraw === "function") {
+              canvasRenderer._redraw();
+            } else if (pointsLayer) {
+              pointsLayer.eachLayer(function (l) {
+                if (typeof l.setStyle === "function") {
+                  l.setStyle({ radius: style.radius, weight: style.weight });
+                }
+              });
+            }
+          }
+        }
+
+        if (lassoHighlightLayer) {
+          const haloRadius = style.radius + 3.5;
+          let updatedHalo = false;
+          lassoHighlightLayer.eachLayer(function (hl) {
+            if (hl && hl._radius !== haloRadius) {
+              hl.options.radius = haloRadius;
+              hl._radius = haloRadius;
+              if (typeof hl._updateBounds === "function") {
+                hl._updateBounds();
+              }
+              updatedHalo = true;
+            }
+          });
+          if (updatedHalo && canvasRenderer && typeof canvasRenderer._redraw === "function") {
+            canvasRenderer._redraw();
+          }
+        }
+      }
+
+      function switchBaseLayer(layerKey) {
+        if (!map || !tileLayers[layerKey] || activeTileKey === layerKey) return;
+        if (tileLayers[activeTileKey]) {
+          map.removeLayer(tileLayers[activeTileKey]);
+        }
+        tileLayers[layerKey].addTo(map);
+        activeTileKey = layerKey;
+      }
+
+      function buildPopupHtml(p) {
+        // p = [idx, lat, lon, catIdx, ordem, os, hora, equipe, ativ, status, slaCode, bairro, cidade, motivo, veic, data, distAnt]
+        const lat = p[1];
+        const lon = p[2];
+        const cat = CATS[p[3]] || CATS[4];
+        const ordem = p[4];
+        const osNum = p[5] || "—";
+        const hora = p[6] || "";
+        const equipe = p[7] || "Não informada";
+        const ativ = p[8] || "Não informada";
+        const status = p[9] || "";
+        const slaTxt = SLA_LABELS[String(p[10])] || "Sem SLA";
+        const bairro = p[11] || "";
+        const cidade = p[12] || "";
+        const motivo = p[13] || "";
+        const veic = p[14] || "";
+        const dataBr = p[15] || "";
+        const distAnt = p[16];
+
+        const mapsUrl = `https://www.google.com/maps?q=${Number(lat).toFixed(6)},${Number(lon).toFixed(6)}`;
+        const titulo = ordem ? `#${ordem} • OS ${osNum}` : `OS ${osNum}`;
+        const localStr = [bairro, cidade].filter(Boolean).join(" — ") || "Local não informado";
+
+        let extraRota = "";
+        if (ordem && distAnt !== null && distAnt !== undefined && Number(ordem) > 1) {
+          extraRota = `<div class="popup-row"><b>Desloc. da parada anterior:</b> ${Number(distAnt).toFixed(2).replace(".", ",")} km (linha reta)</div>`;
+        }
+        let extraMotivo = "";
+        if (motivo) {
+          extraMotivo = `<div class="popup-row"><b>Motivo:</b> ${escapeHtml(motivo)}</div>`;
+        }
+
+        return `
+          <div class="popup-box">
+            <div class="popup-head">
+              <span class="popup-os">${escapeHtml(titulo)}</span>
+              <span class="popup-tag" style="background:${cat.color};">${escapeHtml(cat.label)}</span>
+            </div>
+            <div class="popup-row"><b>Atividade:</b> ${escapeHtml(ativ)} (${escapeHtml(status)})</div>
+            <div class="popup-row"><b>Equipe:</b> ${escapeHtml(equipe)}${veic ? " (" + escapeHtml(veic) + ")" : ""}</div>
+            <div class="popup-row"><b>Data / Horário:</b> ${escapeHtml(dataBr)}${hora ? " • " + escapeHtml(hora) : ""}</div>
+            <div class="popup-row"><b>Local:</b> ${escapeHtml(localStr)}</div>
+            <div class="popup-row"><b>SLA:</b> ${escapeHtml(slaTxt)}</div>
+            ${extraRota}
+            ${extraMotivo}
+            <div class="popup-row" style="font-size:11px;color:#94a3b8;">GPS: ${Number(lat).toFixed(5)}, ${Number(lon).toFixed(5)}</div>
+            <a class="popup-maps-btn" href="${mapsUrl}" target="_blank" rel="noopener noreferrer">🗺️ Abrir no Google Maps</a>
+          </div>
+        `;
+      }
+
+      function createPinIcon(color) {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="30" viewBox="0 0 24 32">
+          <path d="M12 1C6 1 1 6 1 12c0 8 11 19 11 19s11-11 11-19C23 6 18 1 12 1z" fill="${color}" stroke="#ffffff" stroke-width="1.8"/>
+          <circle cx="12" cy="11.5" r="4" fill="#ffffff" fill-opacity="0.9"/>
+        </svg>`;
+        return L.divIcon({
+          className: "",
+          html: svg,
+          iconSize: [22, 30],
+          iconAnchor: [11, 30],
+          popupAnchor: [0, -28]
+        });
+      }
+
+      const pinIconCache = {};
+      function getPinIcon(color) {
+        if (!pinIconCache[color]) {
+          pinIconCache[color] = createPinIcon(color);
+        }
+        return pinIconCache[color];
+      }
+
+      function updateLegend(points) {
+        const counts = [0, 0, 0, 0, 0];
+        for (let i = 0; i < points.length; i++) {
+          const c = points[i][3];
+          if (c >= 0 && c < counts.length) counts[c]++;
+        }
+        let html = `<div class="legend-title">Legenda (${points.length.toLocaleString("pt-BR")} pts)</div>`;
+        for (let i = 0; i < CATS.length; i++) {
+          if (counts[i] === 0 && i === 4) continue;
+          html += `
+            <div class="legend-item">
+              <span class="legend-left">
+                <span class="legend-dot" style="background:${CATS[i].color};"></span>
+                <span>${CATS[i].label}</span>
+              </span>
+              <span class="legend-count">${counts[i].toLocaleString("pt-BR")}</span>
+            </div>
+          `;
+        }
+        if (currentRouteActive && points.length > 0) {
+          html += `
+            <div style="margin-top:5px;padding-top:5px;border-top:1px solid rgba(148,163,184,0.25);font-size:11px;color:#38bdf8;">
+              --- Rota Cronológica (1 → ${points.length})
+            </div>
+          `;
+        }
+        legendEl.innerHTML = html;
+      }
+
+      function renderMarkersAndRoute(fitView) {
+        if (!map) return;
+
+        if (pointsLayer) {
+          map.removeLayer(pointsLayer);
+          pointsLayer = null;
+        }
+        canvasMarkers = [];
+        lastCanvasRadius = null;
+        lastCanvasWeight = null;
+        routeLayer.clearLayers();
+        warnEl.classList.remove("visible");
+        warnEl.textContent = "";
+
+        const pts = currentPoints || [];
+        updateLegend(pts);
+
+        if (pts.length === 0) {
+          if (fitView) {
+            map.setView([-10.9167, -37.05], 9);
+          }
+          return;
+        }
+
+        // Modo Rota Cronológica do Dia (1 equipe + 1 dia): linha tracejada + pinos numerados 1 -> 2 -> 3...
+        if (currentRouteActive && currentRouteCoords.length > 0) {
+          // Linha de contraste abaixo + linha tracejada principal
+          if (currentRouteCoords.length >= 2) {
+            L.polyline(currentRouteCoords, {
+              color: "#0f172a",
+              weight: 6,
+              opacity: 0.65
+            }).addTo(routeLayer);
+            L.polyline(currentRouteCoords, {
+              color: "#38bdf8",
+              weight: 3.2,
+              opacity: 0.95,
+              dashArray: "9, 7"
+            }).addTo(routeLayer);
+          }
+
+          const total = pts.length;
+          for (let i = 0; i < total; i++) {
+            const p = pts[i];
+            const cat = CATS[p[3]] || CATS[4];
+            const num = p[4] || (i + 1);
+            const cls = i === 0 ? "route-pin start" : (i === total - 1 && total > 1 ? "route-pin end" : "route-pin");
+            const size = (i === 0 || (i === total - 1 && total > 1)) ? 28 : 24;
+            const icon = L.divIcon({
+              className: "",
+              html: `<div class="${cls}" style="background:${cat.color};">${num}</div>`,
+              iconSize: [size, size],
+              iconAnchor: [size / 2, size / 2],
+              popupAnchor: [0, -size / 2]
+            });
+            const m = L.marker([p[1], p[2]], { icon: icon, zIndexOffset: i === 0 || i === total - 1 ? 500 : 100 });
+            m.on("click", function () {
+              m.bindPopup(buildPopupHtml(p), { maxWidth: 300 }).openPopup();
+            });
+            m.addTo(routeLayer);
+          }
+
+          if (fitView) {
+            fitToCurrentPoints();
+          }
+          return;
+        }
+
+        // Renderização normal: Canvas (Rápido 30k+), Clusters ou Pinos
+        if (currentRenderMode === "clusters" && typeof L.markerClusterGroup === "function") {
+          const clusterGroup = L.markerClusterGroup({
+            chunkedLoading: true,
+            chunkInterval: 100,
+            chunkDelay: 25,
+            maxClusterRadius: 55,
+            spiderfyOnMaxZoom: true,
+            showCoverageOnHover: false,
+            disableClusteringAtZoom: 17
+          });
+
+          const markers = new Array(pts.length);
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const cat = CATS[p[3]] || CATS[4];
+            const m = L.circleMarker([p[1], p[2]], {
+              radius: 9,
+              fillColor: cat.color,
+              color: "#0f172a",
+              weight: 1.6,
+              fillOpacity: 0.92
+            });
+            m.on("click", function () {
+              m.bindPopup(buildPopupHtml(p), { maxWidth: 300 }).openPopup();
+            });
+            markers[i] = m;
+          }
+          clusterGroup.addLayers(markers);
+          pointsLayer = clusterGroup.addTo(map);
+        } else if (currentRenderMode === "pins") {
+          const group = L.layerGroup();
+          const limite = Math.min(pts.length, MAX_PINS_MODE);
+          if (pts.length > MAX_PINS_MODE) {
+            warnEl.textContent =
+              `Modo Pinos exibindo ${limite.toLocaleString("pt-BR")} de ${pts.length.toLocaleString("pt-BR")} pontos para manter fluidez. Troque para Canvas (Rápido) ou Clusters para ver 100% dos pontos.`;
+            warnEl.classList.add("visible");
+          }
+          for (let i = 0; i < limite; i++) {
+            const p = pts[i];
+            const cat = CATS[p[3]] || CATS[4];
+            const m = L.marker([p[1], p[2]], { icon: getPinIcon(cat.color) });
+            m.on("click", function () {
+              m.bindPopup(buildPopupHtml(p), { maxWidth: 300 }).openPopup();
+            });
+            m.addTo(group);
+          }
+          pointsLayer = group.addTo(map);
+        } else {
+          // Modo padrão: Canvas / Rápido (suporta 30k+ pontos a 60fps com raio dinâmico por zoom)
+          const group = L.layerGroup();
+          const styleInit = getCanvasStyleForZoom(map.getZoom(), pts.length);
+          lastCanvasRadius = styleInit.radius;
+          lastCanvasWeight = styleInit.weight;
+          canvasMarkers = new Array(pts.length);
+
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const cat = CATS[p[3]] || CATS[4];
+            const cm = L.circleMarker([p[1], p[2]], {
+              renderer: canvasRenderer,
+              radius: styleInit.radius,
+              fillColor: cat.color,
+              color: "#0f172a",
+              weight: styleInit.weight,
+              fillOpacity: 0.9
+            });
+            cm.on("click", function () {
+              L.popup({ maxWidth: 300 })
+                .setLatLng([p[1], p[2]])
+                .setContent(buildPopupHtml(p))
+                .openOn(map);
+            });
+            cm.addTo(group);
+            canvasMarkers[i] = cm;
+          }
+          pointsLayer = group.addTo(map);
+        }
+
+        if (fitView) {
+          fitToCurrentPoints();
+        }
+        updateCanvasMarkerSizes();
+      }
+
+      function fitToCurrentPoints() {
+        if (!map || !currentPoints || currentPoints.length === 0) return;
+        let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+        for (let i = 0; i < currentPoints.length; i++) {
+          const lat = currentPoints[i][1];
+          const lon = currentPoints[i][2];
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+          if (lon < minLon) minLon = lon;
+          if (lon > maxLon) maxLon = lon;
+        }
+        if (minLat <= maxLat && minLon <= maxLon) {
+          if (Math.abs(maxLat - minLat) < 0.0005 && Math.abs(maxLon - minLon) < 0.0005) {
+            map.setView([minLat, minLon], 16);
+          } else {
+            map.fitBounds([[minLat, minLon], [maxLat, maxLon]], { padding: [36, 36], maxZoom: 16 });
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // Seleção em Laço (Ray-Casting em JS)
+      // -----------------------------------------------------------------------
+      function pointInPolygon(lat, lon, poly) {
+        const n = poly.length;
+        if (n < 3) return false;
+        let inside = false;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+          const yi = poly[i][0], xi = poly[i][1];
+          const yj = poly[j][0], xj = poly[j][1];
+          const intersect = ((yi > lat) !== (yj > lat)) &&
+            (lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-15) + xi);
+          if (intersect) inside = !inside;
+        }
+        return inside;
+      }
+
+      function setLassoMode(enabled) {
+        lassoMode = Boolean(enabled);
+        lassoDrawing = false;
+        lassoScreenPoints = [];
+        previewPolyEl.setAttribute("points", "");
+
+        if (lassoMode) {
+          btnLasso.classList.add("active");
+          btnLasso.textContent = "✏️ Desenhando Laço...";
+          overlayEl.classList.add("active");
+          hintEl.classList.add("visible");
+          if (map) map.dragging.disable();
+        } else {
+          btnLasso.classList.remove("active");
+          btnLasso.textContent = "✏️ Selecionar em Laço";
+          overlayEl.classList.remove("active");
+          hintEl.classList.remove("visible");
+          if (map) map.dragging.enable();
+        }
+      }
+
+      function clearLassoVisualOnly() {
+        if (lassoPolygonLayer && map) {
+          map.removeLayer(lassoPolygonLayer);
+          lassoPolygonLayer = null;
+        }
+        if (lassoHighlightLayer) {
+          lassoHighlightLayer.clearLayers();
+        }
+        lastLassoPolygonLatLng = null;
+        btnClearLasso.style.display = "none";
+        badgeEl.style.display = "none";
+        badgeEl.textContent = "";
+      }
+
+      function applyLassoSelection(polyLatLng) {
+        clearLassoVisualOnly();
+        if (!map || !polyLatLng || polyLatLng.length < 3) return;
+
+        lastLassoPolygonLatLng = polyLatLng;
+        lassoPolygonLayer = L.polygon(polyLatLng, {
+          color: "#38bdf8",
+          weight: 2.5,
+          dashArray: "6, 4",
+          fillColor: "#38bdf8",
+          fillOpacity: 0.16
+        }).addTo(map);
+
+        // Bounding box para pré-filtro ultra rápido
+        let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+        for (let i = 0; i < polyLatLng.length; i++) {
+          const plat = polyLatLng[i][0];
+          const plon = polyLatLng[i][1];
+          if (plat < minLat) minLat = plat;
+          if (plat > maxLat) maxLat = plat;
+          if (plon < minLon) minLon = plon;
+          if (plon > maxLon) maxLon = plon;
+        }
+
+        const selectedIndices = [];
+        const maxHighlight = 2500;
+        let highlighted = 0;
+        const haloRadius = getCanvasStyleForZoom(map.getZoom(), currentPoints.length).radius + 3.5;
+
+        for (let i = 0; i < currentPoints.length; i++) {
+          const p = currentPoints[i];
+          const lat = p[1];
+          const lon = p[2];
+          if (lat < minLat || lat > maxLat || lon < minLon || lon > maxLon) continue;
+          if (pointInPolygon(lat, lon, polyLatLng)) {
+            selectedIndices.push(p[0]);
+            if (highlighted < maxHighlight) {
+              L.circleMarker([lat, lon], {
+                renderer: canvasRenderer,
+                radius: haloRadius,
+                fillColor: "#fde047",
+                color: "#ffffff",
+                weight: 1.6,
+                fillOpacity: 0.45,
+                interactive: false
+              }).addTo(lassoHighlightLayer);
+              highlighted++;
+            }
+          }
+        }
+
+        btnClearLasso.style.display = "inline-flex";
+        badgeEl.style.display = "inline-flex";
+        badgeEl.textContent = `🎯 ${selectedIndices.length.toLocaleString("pt-BR")} ponto(s) no laço`;
+
+        eventSeq++;
+        setComponentValue({
+          action: "lasso",
+          seq: eventSeq,
+          data_hash: lastDataHash,
+          indices: selectedIndices,
+          polygon: polyLatLng.map(function (pt) {
+            return [Number(pt[0].toFixed(6)), Number(pt[1].toFixed(6))];
+          })
+        });
+      }
+
+      // Eventos Pointer no overlay SVG do Laço
+      overlayEl.addEventListener("pointerdown", function (ev) {
+        if (!lassoMode) return;
+        ev.preventDefault();
+        lassoDrawing = true;
+        const rect = overlayEl.getBoundingClientRect();
+        lassoScreenPoints = [[ev.clientX - rect.left, ev.clientY - rect.top]];
+        previewPolyEl.setAttribute("points", `${lassoScreenPoints[0][0]},${lassoScreenPoints[0][1]}`);
+        try {
+          overlayEl.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+      });
+
+      overlayEl.addEventListener("pointermove", function (ev) {
+        if (!lassoMode || !lassoDrawing) return;
+        ev.preventDefault();
+        const rect = overlayEl.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        const y = ev.clientY - rect.top;
+        const last = lassoScreenPoints[lassoScreenPoints.length - 1];
+        const dx = x - last[0];
+        const dy = y - last[1];
+        if (dx * dx + dy * dy < 16) return; // Evita excesso de vértices (<4px)
+        lassoScreenPoints.push([x, y]);
+        previewPolyEl.setAttribute(
+          "points",
+          lassoScreenPoints.map(function (pt) { return pt[0] + "," + pt[1]; }).join(" ")
+        );
+      });
+
+      function finishLassoDrawing() {
+        if (!lassoDrawing) return;
+        lassoDrawing = false;
+        const ptsScreen = lassoScreenPoints.slice();
+        setLassoMode(false);
+
+        if (!map || ptsScreen.length < 3) return;
+        const polyLatLng = ptsScreen.map(function (pt) {
+          const ll = map.containerPointToLatLng(L.point(pt[0], pt[1]));
+          return [ll.lat, ll.lng];
+        });
+        applyLassoSelection(polyLatLng);
+      }
+
+      overlayEl.addEventListener("pointerup", finishLassoDrawing);
+      overlayEl.addEventListener("pointercancel", function () {
+        setLassoMode(false);
+      });
+
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && lassoMode) {
+          setLassoMode(false);
+        }
+      });
+
+      btnLasso.addEventListener("click", function () {
+        setLassoMode(!lassoMode);
+      });
+
+      btnClearLasso.addEventListener("click", function () {
+        clearLassoVisualOnly();
+        eventSeq++;
+        setComponentValue({
+          action: "clear",
+          seq: eventSeq,
+          data_hash: lastDataHash,
+          indices: [],
+          polygon: []
+        });
+      });
+
+      btnFit.addEventListener("click", function () {
+        fitToCurrentPoints();
+      });
+
+      // -----------------------------------------------------------------------
+      // Recebimento dos dados do Streamlit
+      // -----------------------------------------------------------------------
+      window.addEventListener("message", function (event) {
+        const data = event.data;
+        if (!data || data.type !== "streamlit:render") return;
+
+        const args = data.args || {};
+        const height = Number(args.height || 620);
+        if (height >= 360 && height <= 1200) {
+          wrapperEl.style.height = height + "px";
+          setFrameHeight(height + 6);
+        }
+
+        initMapIfNeeded();
+        if (!map) return;
+
+        const baseLayer = args.base_layer || "escuro";
+        if (baseLayer !== lastBaseLayerArg) {
+          switchBaseLayer(baseLayer);
+          lastBaseLayerArg = baseLayer;
+        }
+
+        const clearToken = Number(args.clear_lasso_token || 0);
+        if (clearToken !== lastClearToken) {
+          clearLassoVisualOnly();
+          lastClearToken = clearToken;
+        }
+
+        const incomingHash = String(args.data_hash || "");
+        const incomingMode = String(args.render_mode || "canvas");
+
+        if (incomingHash !== lastDataHash) {
+          // Novo recorte de dados -> re-renderiza tudo e enquadra no mapa
+          lastDataHash = incomingHash;
+          lastRenderMode = incomingMode;
+          currentPoints = args.points_compact || [];
+          currentRouteActive = Boolean(args.route_active);
+          currentRouteCoords = args.route_coords || [];
+          currentRenderMode = incomingMode;
+          clearLassoVisualOnly();
+          renderMarkersAndRoute(true);
+        } else if (incomingMode !== lastRenderMode) {
+          // Mesmo conjunto de pontos, apenas trocou modo de exibição (Canvas / Clusters / Pinos)
+          lastRenderMode = incomingMode;
+          currentRenderMode = incomingMode;
+          renderMarkersAndRoute(false);
+        }
+
+        setTimeout(function () {
+          if (map) map.invalidateSize();
+        }, 80);
+      });
+
+      // Sinaliza ao Streamlit que o componente está pronto
+      sendMessageToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+      setFrameHeight(626);
+    })();
+  </script>
+</body>
+</html>
