@@ -29,8 +29,10 @@ from banco import (
     BANCO_PADRAO_PATH,
     RAIZ_PROJETO,
     adicionar_ou_atualizar_ciclo_fechamento,
+    aplicar_migrations_banco,
     atualizar_equipes_banco,
     atualizar_valores_servicos_banco,
+    atualizar_veiculos_equipes_banco,
     banco_existe_e_valido,
     consultar_pendencias_cadastro_banco,
     exportar_consolidado_banco,
@@ -39,6 +41,7 @@ from banco import (
     obter_metadados_banco,
     reconstruir_banco_completo,
     resumo_banco,
+    sincronizar_mapa_veiculos_para_banco,
 )
 from config import (
     MODO_CONTAGEM_LINHAS,
@@ -76,9 +79,10 @@ def _formatar_brl(valor: float) -> str:
 
 
 def _recarregar_resumo_banco(caminho_banco: Path) -> None:
-    """Atualiza resumo, metadados e pendências do banco DuckDB na sessão."""
+    """Garante migrations pendentes e atualiza resumo, metadados e pendências do banco na sessão."""
     st.session_state["exportacao_pronta"] = None
     if banco_existe_e_valido(caminho_banco):
+        aplicar_migrations_banco(caminho_banco)
         st.session_state["resumo_banco"] = resumo_banco(caminho_banco)
         st.session_state["metadados_banco"] = obter_metadados_banco(caminho_banco)
         st.session_state["pendencias_banco"] = consultar_pendencias_cadastro_banco(caminho_banco)
@@ -514,7 +518,7 @@ def _renderizar_aba_banco(
                 if not bf_limpo:
                     st.warning("Informe o caminho de `base_fechamento.xlsx`.")
                 else:
-                    with st.spinner("Executando migration 001 e reconstruindo as 3 tabelas..."):
+                    with st.spinner("Executando migrations (001 + 002) e reconstruindo as 3 tabelas..."):
                         try:
                             info = reconstruir_banco_completo(
                                 bf_limpo,
@@ -762,58 +766,166 @@ def _renderizar_aba_precos_e_veiculos(
 
     with sub_veiculos:
         st.caption(
-            "Os veículos (`Moto` / `Carro`) já vêm automaticamente da aba `'Códigos TOA'` na tabela `equipes`. "
-            "Use esta tela para consultar o cadastro ou sobrescrever manualmente alguma equipe."
+            "Os veículos (`Moto` / `Carro`) vêm da tabela `equipes` (`'Códigos TOA'`) no DuckDB. "
+            "Alterações salvas aqui atualizam **diretamente a tabela `equipes` no DuckDB**, garantindo "
+            "consistência imediata entre chat, consultas SQL analíticas e exportação consolidada "
+            "(equipes ainda sem cadastro TOA usam `config.json` como fallback)."
         )
         equipes_lista = listar_equipes_banco(caminho_banco)
-        equipes_cad = {e["colaborador"]: e for e in equipes_lista}
+        equipes_cad_por_nome = {e["colaborador"]: e for e in equipes_lista}
         mapa_atual: dict[str, str] = config_atual.get("mapa_veiculos", {})
 
-        df_veiculos = pd.DataFrame(
-            [
+        # Aviso proativo caso existam sobrescritas antigas em config.json para equipes já cadastradas no DuckDB
+        sobrescritas_legadas = [
+            nome for nome in mapa_atual if nome in equipes_cad_por_nome
+        ]
+        if sobrescritas_legadas:
+            st.info(
+                f"Detectada(s) **{len(sobrescritas_legadas)}** sobrescrita(s) antiga(s) em `config.json` "
+                "para equipes cadastradas no DuckDB. Clique em **Salvar alterações de veículos no DuckDB** "
+                "para sincronizá-las definitivamente no banco."
+            )
+
+        filtro_eq = st.text_input(
+            "Filtrar equipe por código, colaborador ou cidade",
+            placeholder="Ex.: 108, João ou Aracaju",
+            key="filtro_veiculos_editor",
+        ).strip().casefold()
+
+        # Combina todas as equipes cadastradas no DuckDB + eventuais equipes do fechamento sem cadastro TOA
+        linhas_veiculos: list[dict[str, Any]] = []
+        nomes_adicionados: set[str] = set()
+
+        for eq_info in equipes_lista:
+            nome = eq_info["colaborador"]
+            nomes_adicionados.add(nome)
+            linhas_veiculos.append(
                 {
-                    "Código": equipes_cad[eq]["codigo_equipe_original"] if eq in equipes_cad else "—",
-                    "Equipe / Colaborador": eq,
-                    "Contrato": equipes_cad[eq]["contrato"] if eq in equipes_cad else "—",
-                    "Cidade": equipes_cad[eq]["cidade"] if eq in equipes_cad else "—",
-                    "Veículo": mapa_atual.get(
-                        eq,
-                        equipes_cad[eq]["tipo_veiculo"] if eq in equipes_cad else VEICULO_PADRAO,
-                    ),
+                    "codigo_equipe_norm": eq_info["codigo_equipe_norm"],
+                    "cadastrada": True,
+                    "Código": eq_info["codigo_equipe_original"],
+                    "Equipe / Colaborador": nome,
+                    "Origem": "TOA (DuckDB)",
+                    "Contrato": eq_info["contrato"] or "—",
+                    "Cidade": eq_info["cidade"] or "—",
+                    "Veículo": mapa_atual.get(nome, eq_info["tipo_veiculo"]),
                 }
-                for eq in resumo["equipes"]
+            )
+
+        for eq_nome in resumo["equipes"]:
+            if eq_nome in nomes_adicionados:
+                continue
+            nomes_adicionados.add(eq_nome)
+            linhas_veiculos.append(
+                {
+                    "codigo_equipe_norm": "",
+                    "cadastrada": False,
+                    "Código": "—",
+                    "Equipe / Colaborador": eq_nome,
+                    "Origem": "Sem cadastro TOA",
+                    "Contrato": "—",
+                    "Cidade": "—",
+                    "Veículo": mapa_atual.get(eq_nome, VEICULO_PADRAO),
+                }
+            )
+
+        linhas_filtradas = [
+            item
+            for item in linhas_veiculos
+            if not filtro_eq
+            or filtro_eq in item["Código"].casefold()
+            or filtro_eq in item["Equipe / Colaborador"].casefold()
+            or filtro_eq in item["Cidade"].casefold()
+        ]
+
+        if not linhas_filtradas:
+            st.info("Nenhuma equipe encontrada para o filtro informado.")
+        else:
+            df_veiculos_meta = pd.DataFrame(linhas_filtradas)
+            colunas_exibicao = [
+                "Código",
+                "Equipe / Colaborador",
+                "Origem",
+                "Contrato",
+                "Cidade",
+                "Veículo",
             ]
-        )
-        df_editado = st.data_editor(
-            df_veiculos,
-            hide_index=True,
-            width="stretch",
-            height=420,
-            disabled=["Código", "Equipe / Colaborador", "Contrato", "Cidade"],
-            column_config={
-                "Veículo": st.column_config.SelectboxColumn(
-                    "Veículo",
-                    options=["Moto", "Carro"],
-                    required=True,
-                ),
-            },
-            key="editor_veiculos",
-        )
-        if st.button("Salvar sobrescritas de veículos", type="primary"):
-            novo_mapa = {}
-            for _, linha in df_editado.iterrows():
-                nome = str(linha["Equipe / Colaborador"]).strip()
-                veic_sel = str(linha["Veículo"])
-                veic_padrao_eq = (
-                    equipes_cad[nome]["tipo_veiculo"] if nome in equipes_cad else VEICULO_PADRAO
+            df_editado = st.data_editor(
+                df_veiculos_meta[colunas_exibicao],
+                hide_index=True,
+                width="stretch",
+                height=420,
+                disabled=["Código", "Equipe / Colaborador", "Origem", "Contrato", "Cidade"],
+                column_config={
+                    "Código": st.column_config.TextColumn("Código", width="small"),
+                    "Origem": st.column_config.TextColumn("Origem", width="small"),
+                    "Veículo": st.column_config.SelectboxColumn(
+                        "Veículo",
+                        options=["Moto", "Carro"],
+                        required=True,
+                    ),
+                },
+                key="editor_veiculos",
+            )
+            if st.button("Salvar alterações de veículos no DuckDB", type="primary"):
+                alteracoes_banco: list[dict[str, Any]] = []
+                novo_mapa_fallback = dict(mapa_atual)
+
+                for idx_row, linha in df_editado.iterrows():
+                    meta_row = df_veiculos_meta.iloc[idx_row]
+                    nome = str(linha["Equipe / Colaborador"]).strip()
+                    veic_sel = str(linha["Veículo"])
+                    cod_norm = str(meta_row["codigo_equipe_norm"])
+                    eh_cadastrada = bool(meta_row["cadastrada"])
+
+                    if eh_cadastrada:
+                        alteracoes_banco.append(
+                            {
+                                "codigo_equipe_norm": cod_norm,
+                                "colaborador": nome,
+                                "tipo_veiculo": veic_sel,
+                            }
+                        )
+                        novo_mapa_fallback.pop(nome, None)
+                    else:
+                        if veic_sel != VEICULO_PADRAO:
+                            novo_mapa_fallback[nome] = veic_sel
+                        else:
+                            novo_mapa_fallback.pop(nome, None)
+
+                res_upd = atualizar_veiculos_equipes_banco(
+                    alteracoes_banco,
+                    caminho_banco=caminho_banco,
                 )
-                if veic_sel != veic_padrao_eq:
-                    novo_mapa[nome] = veic_sel
-            nova_config = dict(st.session_state["config"])
-            nova_config["mapa_veiculos"] = novo_mapa
-            st.session_state["config"] = salvar_config(nova_config)
-            _resetar_contexto_ia()
-            st.success("Sobrescritas de veículos salvas em `config.json`!")
+                # Também sincroniza eventuais entradas legadas restantes que existam na tabela `equipes`
+                if novo_mapa_fallback:
+                    res_sync = sincronizar_mapa_veiculos_para_banco(
+                        novo_mapa_fallback,
+                        caminho_banco=caminho_banco,
+                    )
+                    novo_mapa_fallback = res_sync["mapa_restante"]
+                    total_atualizadas = res_upd["atualizadas_banco"] + res_sync["atualizadas_banco"]
+                else:
+                    total_atualizadas = res_upd["atualizadas_banco"]
+
+                nova_config = dict(st.session_state["config"])
+                nova_config["mapa_veiculos"] = novo_mapa_fallback
+                st.session_state["config"] = salvar_config(nova_config)
+                _recarregar_resumo_banco(caminho_banco)
+                _resetar_contexto_ia()
+                msg_partes = [
+                    f"**{total_atualizadas}** equipe(s) atualizada(s) diretamente na tabela `equipes` do DuckDB"
+                ]
+                if novo_mapa_fallback:
+                    msg_partes.append(
+                        f"**{len(novo_mapa_fallback)}** equipe(s) sem cadastro TOA mantida(s) em `config.json`"
+                    )
+                st.success(
+                    "Sincronização concluída: "
+                    + " | ".join(msg_partes)
+                    + ". Chat, SQL analítico e exportação consolidada já refletem as mudanças!"
+                )
+                st.rerun()
 
 
 def _renderizar_aba_ia() -> None:
