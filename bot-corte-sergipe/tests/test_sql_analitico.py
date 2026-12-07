@@ -586,7 +586,7 @@ def test_consultas_cruzadas_reais_colaborador_capex_ticket_improdutividade_e_med
 # -----------------------------------------------------------------------------
 # 5. Integração com `agente.py` (9 Ferramentas + Auditoria + Autocorreção LGPD)
 # -----------------------------------------------------------------------------
-def test_agente_mantem_8_ferramentas_deterministicas_e_adiciona_consultar_sql_analitico() -> None:
+def test_agente_mantem_ferramentas_deterministicas_e_adiciona_consultar_sql_analitico() -> None:
     nomes = [decl["name"] for decl in DECLARACOES_FERRAMENTAS]
     esperadas_deterministicas = [
         "obter_resumo_planilha",
@@ -596,12 +596,14 @@ def test_agente_mantem_8_ferramentas_deterministicas_e_adiciona_consultar_sql_an
         "avaliar_metas",
         "consultar_faturamento",
         "consultar_pendencias_cadastro",
+        "consultar_tempos_e_sla",
+        "consultar_ritmo_diario_equipes",
         "gerar_grafico",
     ]
     for nome in esperadas_deterministicas:
         assert nome in nomes
     assert "consultar_sql_analitico" in nomes
-    assert len(nomes) == 9
+    assert len(nomes) == 11
 
 
 def test_agente_executa_consultar_sql_analitico_bloqueia_lgpd_e_retorna_auditoria(
