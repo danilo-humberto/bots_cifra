@@ -23,6 +23,7 @@ from banco import (
     LIMITE_LINHAS_SQL_MAXIMO,
     LIMITE_LINHAS_SQL_PADRAO,
     avaliar_metas_banco,
+    comparar_ciclos_banco,
     consultar_faturamento_banco,
     consultar_pendencias_cadastro_banco,
     consultar_ritmo_diario_equipes_banco,
@@ -44,8 +45,12 @@ from dados import (
 )
 from graficos import (
     EspecificacaoGrafico,
+    FORMATOS_VALOR_GRAFICO,
+    METRICAS_COMPARATIVO_VALIDAS,
+    TIPOS_GRAFICO_DINAMICO,
     TIPOS_GRAFICO_VALIDOS,
     gerar_especificacao_grafico,
+    gerar_grafico_dinamico_sql,
 )
 
 MODELO_PADRAO: str = "gemini-4-hydrogen"
@@ -53,6 +58,96 @@ MODELOS_SUGERIDOS: tuple[str, ...] = (
     "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
 )
+
+
+def montar_atalhos_executivos(
+    ciclos: list[str],
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Monta atalhos executivos (diretoria) e operacionais/visuais adaptados aos ciclos carregados."""
+    ciclo_ultimo = ciclos[-1] if ciclos else "último ciclo"
+    ciclo_anterior = ciclos[-2] if len(ciclos) >= 2 else None
+
+    if ciclo_anterior:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo do último ciclo",
+                "pergunta": (
+                    f"Faça um resumo executivo do ciclo {ciclo_ultimo} com OS concluídas, "
+                    f"faturamento, metas, SLA, improdutividade e comparativo frente a {ciclo_anterior}."
+                ),
+            },
+            {
+                "rotulo": "📉 Top 10 quedas de produção",
+                "pergunta": (
+                    f"Quais foram as Top 10 quedas e maiores altas de produção entre {ciclo_anterior} "
+                    f"e {ciclo_ultimo}? Gere também o gráfico comparativo."
+                ),
+            },
+            {
+                "rotulo": "💰 Faturamento CAPEX vs OPEX",
+                "pergunta": (
+                    "Analise o faturamento CAPEX vs OPEX por ciclo (indicando quais ciclos possuem "
+                    "dados preenchidos) e gere um gráfico dinâmico de barras."
+                ),
+            },
+            {
+                "rotulo": "🔄 Comparar último vs. anterior",
+                "pergunta": (
+                    f"Compare o ciclo {ciclo_ultimo} com {ciclo_anterior}: produção, faturamento, "
+                    "variação de improdutividade (em p.p.) e motivos de não execução que mais mudaram."
+                ),
+            },
+        ]
+    else:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo do último ciclo",
+                "pergunta": (
+                    f"Faça um resumo executivo do ciclo {ciclo_ultimo} com OS concluídas, "
+                    "faturamento, metas, SLA e taxa de improdutividade."
+                ),
+            },
+            {
+                "rotulo": "💰 Faturamento CAPEX vs OPEX",
+                "pergunta": (
+                    "Analise o faturamento CAPEX vs OPEX disponível na base e gere um gráfico dinâmico."
+                ),
+            },
+            {
+                "rotulo": "🎯 Metas no ciclo atual",
+                "pergunta": f"Quem bateu e quem não bateu a meta no ciclo {ciclo_ultimo}?",
+            },
+            {
+                "rotulo": "👥 Operadores ativos",
+                "pergunta": f"Quantos operadores trabalharam no ciclo {ciclo_ultimo}?",
+            },
+        ]
+
+    atalhos_visuais = [
+        {
+            "rotulo": f"🎯 Gráfico de metas ({ciclo_ultimo})",
+            "pergunta": f"Gere um gráfico de desempenho vs meta no ciclo {ciclo_ultimo}",
+        },
+        {
+            "rotulo": "📈 Faturamento por ciclo",
+            "pergunta": "Gere um gráfico de faturamento por ciclo",
+        },
+        {
+            "rotulo": "⚡ Dispersão: dias × produção",
+            "pergunta": (
+                f"Gere um gráfico de dispersão comparando dias trabalhados e OS concluídas por "
+                f"equipe no ciclo {ciclo_ultimo}, diferenciando Moto e Carro por cor."
+            ),
+        },
+        {
+            "rotulo": "🕒 Tempos e SLA por dia",
+            "pergunta": (
+                f"Mostre o tempo médio de atendimento, deslocamento e taxa de SLA por dia da semana "
+                f"no ciclo {ciclo_ultimo} com um gráfico dinâmico."
+            ),
+        },
+    ]
+    return atalhos_executivos, atalhos_visuais
 
 SYSTEM_PROMPT: str = """Você é o assistente analítico operacional do projeto Bot Corte Sergipe (contrato de corte e religação).
 
@@ -73,16 +168,22 @@ Regras obrigatórias de conduta:
 8. Tempos, SLA e Ritmo Diário (Fase 2):
    - Use `consultar_tempos_e_sla` para perguntas sobre duração média/mediana de atendimento, tempo médio/mediano de deslocamento, taxa de cumprimento de SLA (`dentro_do_sla`) e produtividade/SLA por dia da semana. Sempre informe com transparência a cobertura de dados de SLA (`total_avaliados_sla` vs `sem_dados_sla`, e quando houver mistura de `avaliados_por_timestamp` vs `avaliados_por_data`).
    - Use `consultar_ritmo_diario_equipes` para perguntas sobre dias efetivamente trabalhados, média diária de OS, projeção de ciclo cheio, identificação de equipes em ciclo parcial (férias/afastamentos/admissões) ou histórico individual de ritmo de um colaborador ao longo dos ciclos.
-9. Gráficos interativos: sempre que o usuário pedir um gráfico, visualização, ranking visual, evolução ou comparativo visual — ou quando for útil ilustrar metas por equipe, evolução de ciclos, faturamento por ciclo ou serviço, distribuição por status, ranking ou motivos de não execução — chame a ferramenta `gerar_grafico`. O gráfico interativo será renderizado automaticamente logo abaixo do seu texto; portanto, apresente os principais destaques numéricos de forma clara (incluindo a distribuição por faixas e equipes "quase lá" abaixo da meta quando disponíveis) e nunca tente desenhar gráficos em texto/ASCII.
-10. Consultas analíticas livres (`consultar_sql_analitico` — Text-to-SQL seguro em DuckDB):
-   - **Hierarquia obrigatória:** continue priorizando as 10 ferramentas determinísticas padrão para perguntas diretas de ciclos, contagem de operadores, OS totais do ciclo, avaliação de metas (pois respeita metas e sobrescritas de `config.json`), faturamento geral/por ciclo, tempos/SLA, ritmo diário, pendências de cadastro e gráficos prontos.
-   - **Quando usar `consultar_sql_analitico`:** use para perguntas cruzadas e recortes sob demanda não cobertos pelas 10 ferramentas fixas, como: histórico financeiro individual de um colaborador ao longo dos ciclos, comparações de crescimento/queda entre ciclos, CAPEX / OPEX / ASD, ticket médio por OS, taxa de improdutividade por veículo/cidade/bairro/equipe, motivos de não execução por equipe ou bairro, SLA ou tempos por cidade/bairro/serviço/equipe, recortes por `funcao_equipe`, `contrato_equipe`, `cidade_equipe`, saneamento (`imovel_*`, `cliente_*`), telemetria (`telemetria_*`) ou filtros combinados (ex.: cidade + serviço + ciclo).
+9. Gráficos interativos (fixos e dinâmicos — Fase 3):
+   - Use `gerar_grafico` para os 9 modelos prontos (metas por equipe, evolução de OS ou faturamento por ciclo, top serviços por faturamento, distribuição por status, ranking de equipes, motivos de não execução, produção por cidade/bairro/tipo/origem e `comparativo_ciclos` para barras divergentes de altas vs. quedas entre dois ciclos).
+   - Use `gerar_grafico_dinamico` sempre que o usuário pedir um gráfico (barras, barras horizontais, linhas ou dispersão) a partir de uma pergunta analítica livre/cruzada que não exista nos 9 modelos prontos (ex.: faturamento CAPEX vs OPEX, ticket médio por ciclo em linha, dispersão de dias trabalhados vs OS concluídas por equipe, taxa de improdutividade por cidade/veículo, SLA por dia da semana). Ele executa o SQL diretamente no DuckDB com a mesma blindagem LGPD e renderiza o gráfico Altair interativo logo abaixo do seu texto — nunca invente números nem desenhe gráficos em texto/ASCII.
+10. Análise comparativa entre dois ciclos (`comparar_ciclos` — Fase 3):
+   - Use `comparar_ciclos` sempre que o usuário quiser comparar dois ciclos (ex.: último ciclo vs. anterior, ou dois meses específicos) ou perguntar quem mais subiu, quem mais caiu em produção/faturamento ou como variou a improdutividade.
+   - Destaque: variação geral de OS, faturamento (R$), taxa de improdutividade (em pontos percentuais `p.p.`), principais altas e quedas entre equipes ativas nos dois ciclos (mencionando `dias_trabalhados_base` vs. `dias_trabalhados_comparado` para contextualizar férias/parciais!), além de citar separadamente quantas equipes entraram (`equipes_novas`) ou saíram (`equipes_ausentes_no_comparado`) e os motivos de não execução que mais mudaram.
+   - Para pedidos de "Resumo executivo do último ciclo", combine `avaliar_metas`, `consultar_faturamento`, `consultar_tempos_e_sla` e `comparar_ciclos` (e opcionalmente um gráfico relevante) para entregar uma leitura completa e objetiva para a diretoria.
+11. Consultas analíticas livres (`consultar_sql_analitico` — Text-to-SQL seguro em DuckDB):
+   - **Hierarquia obrigatória:** continue priorizando as ferramentas determinísticas padrão (`obter_resumo_planilha`, `listar_ciclos`, `contar_operadores`, `contar_os_ciclo`, `avaliar_metas`, `consultar_faturamento`, `consultar_pendencias_cadastro`, `consultar_tempos_e_sla`, `consultar_ritmo_diario_equipes`, `comparar_ciclos` e `gerar_grafico`) para perguntas diretas cobertas por elas.
+   - **Quando usar `consultar_sql_analitico` (ou `gerar_grafico_dinamico` se o usuário quiser gráfico):** use para perguntas cruzadas e recortes sob demanda, como: histórico financeiro individual de um colaborador ao longo dos ciclos, CAPEX / OPEX / ASD, ticket médio por OS, taxa de improdutividade por veículo/cidade/bairro/equipe, motivos de não execução por equipe ou bairro, SLA ou tempos por cidade/bairro/serviço/equipe, recortes por `funcao_equipe`, `contrato_equipe`, `cidade_equipe`, saneamento (`imovel_*`, `cliente_*`), telemetria (`telemetria_*`) ou filtros combinados (ex.: cidade + serviço + ciclo).
    - **Segurança e LGPD inegociáveis:** consulte EXCLUSIVAMENTE os objetos autorizados (`vw_fechamento_enriquecido`, `equipes`, `servicos_valores`, `vw_pendencias_cadastro`) usando apenas `SELECT` ou `WITH ... SELECT` em DuckDB SQL. NUNCA acesse a tabela `fechamento` nem colunas pessoais de moradores (`nome_morador`, `endereco`, `matricula_unidade_comercial`, `hidrometro`, `referencia`, `coordenada_x`, `coordenada_y`, `parecer`, `historico_movimentacao`). Se o usuário pedir dados pessoais de moradores, explique educadamente que esses dados são protegidos pela LGPD e bloqueados por arquitetura.
    - **Regras práticas de DuckDB SQL em `vw_fechamento_enriquecido`:**
      - `status_norm`: `'concluido'` ou `'nao concluido'` (`status_atividade`: `'Concluído'` / `'Não Concluído'`).
      - OS concluídas únicas: `COUNT(DISTINCT CASE WHEN status_norm = 'concluido' THEN ordem_servico END)`.
      - Faturamento oficial: `SUM(valor_final)` (nunca use `valor_item_original` sozinho, pois ciclos futuros usam `valor_final`).
-     - `capex`, `opex` e `asd` são `VARCHAR`: converta com `COALESCE(TRY_CAST(REPLACE(capex, ',', '.') AS DOUBLE), 0)`.
+     - **Atenção especial para `capex`, `opex` e `asd` (`VARCHAR`):** o preenchimento varia entre ciclos! Em alguns ciclos (ex.: `10/07/2026`), `capex` e `opex` contêm valores numéricos (`TRY_CAST(REPLACE(capex, ',', '.') AS DOUBLE)`); em outros ciclos (ex.: `10/09/2026`), a coluna `capex` contém o rótulo textual `'CAPEX'` ou `'OPEX'` (e o valor financeiro está em `valor_final`); e em outros ciclos essas colunas vêm vazias (`NULL`). Ao analisar CAPEX vs OPEX, trate os dois formatos (`CASE WHEN UPPER(TRIM(capex)) = 'CAPEX' THEN valor_final ELSE COALESCE(TRY_CAST(REPLACE(capex, ',', '.') AS DOUBLE), 0) END` e análogo para OPEX: `CASE WHEN UPPER(TRIM(capex)) = 'OPEX' THEN valor_final ELSE COALESCE(TRY_CAST(REPLACE(opex, ',', '.') AS DOUBLE), 0) END`) e informe com transparência quais ciclos possuem dados preenchidos!
      - **Tempos, SLA e Dia da Semana já padronizados na view:** use diretamente `duracao_minutos` (DOUBLE), `deslocamento_minutos` (DOUBLE), `inicio_sla_ts` (TIMESTAMP), `fim_sla_ts` (TIMESTAMP), `fim_execucao_ts` (TIMESTAMP), `dentro_do_sla` (BOOLEAN — `NULL` quando não há dados de SLA), `precisao_sla` (`'timestamp'` ou `'data'`), `dia_semana` (`'Segunda-feira'`..`'Domingo'`) e `dia_semana_num` (`1`..`7` para `ORDER BY`).
      - Dias trabalhados: `COUNT(DISTINCT data_atividade)` (coluna `DATE`).
      - Ordenação cronológica de ciclos (`DD/MM/AAAA`): `ORDER BY TRY_STRPTIME(ciclo, '%d/%m/%Y')`.
@@ -264,7 +365,8 @@ DECLARACOES_FERRAMENTAS: list[dict[str, Any]] = [
                         "'status_atividades' (distribuição por status), "
                         "'ranking_equipes' (top N equipes por OS concluídas), "
                         "'motivos_nao_execucao' (principais motivos de não execução), "
-                        "'producao_por_dimensao' (OS concluídas por cidade, bairro, tipo_atividade ou origem)."
+                        "'producao_por_dimensao' (OS concluídas por cidade, bairro, tipo_atividade ou origem), "
+                        "'comparativo_ciclos' (barras divergentes de maiores altas e quedas entre dois ciclos)."
                     ),
                 },
                 "ciclo": {
@@ -295,8 +397,161 @@ DECLARACOES_FERRAMENTAS: list[dict[str, Any]] = [
                         "apenas quem bateu ou apenas quem não bateu a meta."
                     ),
                 },
+                "ciclo_base": {
+                    "type": "string",
+                    "description": (
+                        "Usado quando tipo='comparativo_ciclos': ciclo anterior/base da comparação "
+                        "(opcional; se omitido junto com ciclo_comparado, compara os dois ciclos mais recentes)."
+                    ),
+                },
+                "ciclo_comparado": {
+                    "type": "string",
+                    "description": (
+                        "Usado quando tipo='comparativo_ciclos': ciclo mais recente/alvo da comparação."
+                    ),
+                },
+                "metrica_comparativo": {
+                    "type": "string",
+                    "enum": list(METRICAS_COMPARATIVO_VALIDAS),
+                    "description": (
+                        "Usado quando tipo='comparativo_ciclos': 'producao' (delta de OS) ou 'faturamento' (delta em R$)."
+                    ),
+                },
             },
             "required": ["tipo"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "comparar_ciclos",
+        "description": (
+            "Realiza análise comparativa determinística direta entre dois ciclos de fechamento: "
+            "variação geral de OS concluídas, faturamento (R$), ticket médio, taxa de improdutividade "
+            "(em pontos percentuais p.p.), SLA, comparativo Moto vs. Carro, maiores altas e maiores "
+            "quedas por equipe (em produção, faturamento e improdutividade), equipes novas/ausentes e "
+            "variação dos motivos de não execução."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ciclo_base": {
+                    "type": "string",
+                    "description": (
+                        "Ciclo base/anterior (ex.: '10/09/2026', 'setembro de 2026', 'ciclo anterior'). "
+                        "Se omitido junto com ciclo_comparado, usa automaticamente o penúltimo ciclo."
+                    ),
+                },
+                "ciclo_comparado": {
+                    "type": "string",
+                    "description": (
+                        "Ciclo comparado/mais recente (ex.: '10/10/2026', 'outubro de 2026', 'último ciclo'). "
+                        "Se omitido junto com ciclo_base, usa automaticamente o último ciclo."
+                    ),
+                },
+                "top_n": {
+                    "type": "integer",
+                    "description": "Quantidade máxima de itens em cada ranking de altas/quedas (padrão: 10).",
+                },
+                "tipo_veiculo": {
+                    "type": "string",
+                    "enum": ["Moto", "Carro"],
+                    "description": "Filtro opcional por tipo de veículo ('Moto' ou 'Carro').",
+                },
+                "apenas_equipes_em_ambos_ciclos": {
+                    "type": "boolean",
+                    "description": (
+                        "Se true (padrão), os rankings de altas e quedas consideram apenas equipes "
+                        "ativas nos dois ciclos (evitando distorção por entradas/saídas, que continuam "
+                        "listadas separadamente em equipes_novas e equipes_ausentes_no_comparado)."
+                    ),
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "gerar_grafico_dinamico",
+        "description": (
+            "Executa uma consulta DuckDB SQL somente leitura e LGPD-safe e gera automaticamente "
+            "um gráfico interativo dinâmico (barras, barras horizontais, linhas ou dispersão) a partir "
+            "do resultado exato da consulta. Use para visualizar qualquer pergunta analítica livre "
+            "(ex.: CAPEX vs OPEX, evolução de ticket médio, dispersão dias trabalhados vs OS, "
+            "improdutividade por cidade/veículo, SLA por dia da semana). "
+            "Obedece às mesmas regras de segurança e LGPD de `consultar_sql_analitico`: "
+            "apenas SELECT/WITH sobre `vw_fechamento_enriquecido`, `equipes`, `servicos_valores` ou "
+            "`vw_pendencias_cadastro`."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sql": {
+                    "type": "string",
+                    "description": (
+                        "Consulta DuckDB SQL de leitura (SELECT ou WITH ... SELECT) que retorna "
+                        "as colunas usadas nos eixos do gráfico (com GROUP BY e ORDER BY adequados)."
+                    ),
+                },
+                "tipo_grafico": {
+                    "type": "string",
+                    "enum": list(TIPOS_GRAFICO_DINAMICO),
+                    "description": (
+                        "Formato visual: 'barras' (verticais), 'barras_horizontais' (ideal para "
+                        "rankings e rótulos longos), 'linhas' (tendência/evolução) ou 'dispersao' "
+                        "(correlação entre duas métricas numéricas X e Y)."
+                    ),
+                },
+                "titulo": {
+                    "type": "string",
+                    "description": "Título claro e executivo em português para o gráfico.",
+                },
+                "coluna_x": {
+                    "type": "string",
+                    "description": "Nome exato da coluna retornada pelo SQL para o eixo X (ou categoria nas barras horizontais).",
+                },
+                "coluna_y": {
+                    "type": "string",
+                    "description": "Nome exato da coluna numérica retornada pelo SQL para o eixo Y (ou valor nas barras horizontais).",
+                },
+                "coluna_cor": {
+                    "type": "string",
+                    "description": "Coluna categórica opcional para diferenciar séries/cores (ex.: tipo_veiculo, categoria, ciclo).",
+                },
+                "coluna_rotulo": {
+                    "type": "string",
+                    "description": "Coluna opcional de identificação (ex.: nome_equipe em gráficos de dispersão) exibida no tooltip/rótulos.",
+                },
+                "titulo_x": {
+                    "type": "string",
+                    "description": "Rótulo amigável opcional para o eixo X.",
+                },
+                "titulo_y": {
+                    "type": "string",
+                    "description": "Rótulo amigável opcional para o eixo Y.",
+                },
+                "formato_y": {
+                    "type": "string",
+                    "enum": list(FORMATOS_VALOR_GRAFICO),
+                    "description": "Formatação numérica do eixo Y: 'numero', 'moeda' (R$), 'percentual' (%) ou 'decimal'.",
+                },
+                "formato_x": {
+                    "type": "string",
+                    "enum": ["auto", *FORMATOS_VALOR_GRAFICO],
+                    "description": "Formatação opcional do eixo X (útil em gráficos de dispersão).",
+                },
+                "ordenar_por_y": {
+                    "type": "boolean",
+                    "description": "Se true em gráficos de barras, ordena de forma decrescente por coluna_y.",
+                },
+                "limite_linhas": {
+                    "type": "integer",
+                    "description": (
+                        f"Limite máximo de linhas/pontos plotados (padrão: 50; máximo: {LIMITE_LINHAS_SQL_MAXIMO}; "
+                        "use até 150-200 para gráficos de dispersão com todas as equipes)."
+                    ),
+                },
+            },
+            "required": ["sql", "tipo_grafico", "titulo", "coluna_x", "coluna_y"],
         },
     },
     {
@@ -453,6 +708,9 @@ def _construir_executores(
         top_n: int | None = None,
         dimensao: str | None = None,
         filtro_meta: str = "todos",
+        ciclo_base: str | None = None,
+        ciclo_comparado: str | None = None,
+        metrica_comparativo: str = "producao",
     ) -> dict[str, Any]:
         payload, spec = gerar_especificacao_grafico(
             tipo=tipo,
@@ -463,6 +721,51 @@ def _construir_executores(
             top_n=top_n,
             dimensao=dimensao,
             filtro_meta=filtro_meta,
+            ciclo_base=ciclo_base,
+            ciclo_comparado=ciclo_comparado,
+            metrica_comparativo=metrica_comparativo,
+        )
+        if spec is not None:
+            graficos_gerados.append(spec)
+        return payload
+
+    def _executar_grafico_dinamico(
+        sql: str,
+        tipo_grafico: str,
+        titulo: str,
+        coluna_x: str,
+        coluna_y: str,
+        coluna_cor: str | None = None,
+        coluna_rotulo: str | None = None,
+        titulo_x: str | None = None,
+        titulo_y: str | None = None,
+        formato_y: str = "numero",
+        formato_x: str = "auto",
+        ordenar_por_y: bool = False,
+        limite_linhas: int = 50,
+    ) -> dict[str, Any]:
+        if caminho_banco is None:
+            return {
+                "gerado": False,
+                "encontrado": False,
+                "bloqueado_seguranca": False,
+                "erro": "A ferramenta `gerar_grafico_dinamico` requer o banco DuckDB conectado.",
+            }
+        payload, spec = gerar_grafico_dinamico_sql(
+            caminho_banco,
+            sql=sql,
+            tipo_grafico=tipo_grafico,
+            titulo=titulo,
+            coluna_x=coluna_x,
+            coluna_y=coluna_y,
+            coluna_cor=coluna_cor,
+            coluna_rotulo=coluna_rotulo,
+            titulo_x=titulo_x,
+            titulo_y=titulo_y,
+            formato_y=formato_y,
+            formato_x=formato_x,
+            ordenar_por_y=ordenar_por_y,
+            limite_linhas=limite_linhas,
         )
         if spec is not None:
             graficos_gerados.append(spec)
@@ -519,7 +822,21 @@ def _construir_executores(
                     )
                 )
             ),
+            "comparar_ciclos": (
+                lambda ciclo_base=None, ciclo_comparado=None, top_n=10, tipo_veiculo=None, apenas_equipes_em_ambos_ciclos=True: (
+                    comparar_ciclos_banco(
+                        caminho_banco,
+                        ciclo_base=ciclo_base,
+                        ciclo_comparado=ciclo_comparado,
+                        top_n=top_n,
+                        deduplicar_os=deduplicar_os,
+                        tipo_veiculo=tipo_veiculo,
+                        apenas_equipes_em_ambos_ciclos=apenas_equipes_em_ambos_ciclos,
+                    )
+                )
+            ),
             "gerar_grafico": _executar_grafico,
+            "gerar_grafico_dinamico": _executar_grafico_dinamico,
             "consultar_sql_analitico": lambda sql, limite_linhas=LIMITE_LINHAS_SQL_PADRAO: (
                 consultar_sql_analitico_banco(
                     caminho_banco,
@@ -548,6 +865,13 @@ def _construir_executores(
                 deduplicar_os=deduplicar_os,
             ),
             "gerar_grafico": _executar_grafico,
+            "gerar_grafico_dinamico": _executar_grafico_dinamico,
+            "comparar_ciclos": (
+                lambda ciclo_base=None, ciclo_comparado=None, top_n=10, tipo_veiculo=None, apenas_equipes_em_ambos_ciclos=True: {
+                    "encontrado": False,
+                    "erro": "A ferramenta `comparar_ciclos` requer o banco DuckDB conectado.",
+                }
+            ),
             "consultar_tempos_e_sla": lambda ciclo=None, tipo_veiculo=None: {
                 "encontrado": False,
                 "erro": "A ferramenta `consultar_tempos_e_sla` requer o banco DuckDB conectado.",
@@ -646,6 +970,10 @@ def perguntar_ao_agente(
                             or (
                                 nome_fn == "consultar_sql_analitico"
                                 and payload.get("encontrado") is False
+                            )
+                            or (
+                                nome_fn == "gerar_grafico_dinamico"
+                                and payload.get("gerado") is False
                             )
                         )
                     )
