@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import secrets
 import socket
 import sys
@@ -22,11 +23,84 @@ from pathlib import Path
 from typing import Optional
 
 import duckdb
+import pyarrow as pa
 from buenavista import bv_dialects, postgres, rewrite
-from buenavista.backends.duckdb import DuckDBConnection, DuckDBQueryResult, DuckDBSession
+from buenavista.backends.duckdb import (
+    DuckDBConnection,
+    DuckDBQueryResult,
+    DuckDBSession,
+    RecordBatchIterator,
+    to_bvtype,
+)
+from buenavista.core import BVType
 from dotenv import load_dotenv
 
 BANCO_PADRAO = Path(__file__).resolve().parent / "producao_corte.duckdb"
+
+
+def to_bvtype_compat(t: pa.DataType) -> BVType:
+    """Mapeia tipos PyArrow do DuckDB 2.x (incluindo null/string_view) para BVType."""
+    if pa.types.is_null(t):
+        # Colunas de catálogo (pg_catalog.*) no DuckDB 2.x podem ter tipo Arrow `null`.
+        # Retornar TEXT (OID 25) evita erro no driver JDBC do DBeaver; os valores seguem NULL.
+        return BVType.TEXT
+    if hasattr(pa.types, "is_string_view") and pa.types.is_string_view(t):
+        return BVType.TEXT
+    if hasattr(pa.types, "is_binary_view") and pa.types.is_binary_view(t):
+        return BVType.BYTES
+    if pa.types.is_uint64(t) or pa.types.is_uint32(t):
+        return BVType.BIGINT
+    try:
+        return to_bvtype(t)
+    except Exception:
+        return BVType.TEXT
+
+
+class DuckDB2QueryResult(DuckDBQueryResult):
+    """QueryResult compatível com tipos Arrow do DuckDB 2.x."""
+
+    def __init__(
+        self, rbr: Optional[pa.RecordBatchReader] = None, status: Optional[str] = None
+    ):
+        super().__init__(rbr=None, status=status)
+        if rbr is not None:
+            self.rbr = rbr
+            self.rbi = RecordBatchIterator(self.rbr)
+            self.bvtypes = [to_bvtype_compat(s.type) for s in rbr.schema]
+
+
+_REG_CAST_RE = re.compile(
+    r"CAST\s*\(\s*([^()]+?)\s+AS\s+(?:PG_CATALOG\.)?REG(?:CLASS|TYPE|PROC|PROCEDURE|OPER|OPERATOR|CONFIG)\s*\)",
+    re.IGNORECASE,
+)
+_REG_COLON_RE = re.compile(
+    r"::(?:pg_catalog\.)?reg(?:class|type|proc|procedure|oper|operator|config)\b",
+    re.IGNORECASE,
+)
+_PG_GET_USERBYID_RE = re.compile(
+    r"(?:pg_catalog\.)?pg_get_userbyid\s*\(([^()]*)\)",
+    re.IGNORECASE,
+)
+_PG_GET_EXPR_3ARGS_RE = re.compile(
+    r"((?:pg_catalog\.)?pg_get_expr\s*\(\s*[^,()]+,\s*[^,()]+?)\s*,\s*(?:true|false)\s*\)",
+    re.IGNORECASE,
+)
+_PG_SETTINGS_RESET_VAL_RE = re.compile(
+    r"\bSELECT\s+reset_val\s+FROM\s+(?:pg_catalog\.)?pg_settings\b",
+    re.IGNORECASE,
+)
+
+
+def limpar_dialeto_pg_para_duckdb(sql: str) -> str:
+    """Remove casts/funções específicas de catálogo do PostgreSQL que não existem no DuckDB."""
+    sql = _REG_COLON_RE.sub("", sql)
+    sql = _REG_CAST_RE.sub(r"\1", sql)
+    sql = _PG_GET_USERBYID_RE.sub(r"CAST(\1 AS VARCHAR)", sql)
+    sql = _PG_GET_EXPR_3ARGS_RE.sub(r"\1)", sql)
+    sql = _PG_SETTINGS_RESET_VAL_RE.sub(
+        "SELECT setting AS reset_val FROM pg_settings", sql
+    )
+    return sql
 
 
 class DuckDBPostgresRewriter(rewrite.Rewriter):
@@ -35,19 +109,18 @@ class DuckDBPostgresRewriter(rewrite.Rewriter):
     def rewrite(self, sql: str) -> str:
         if sql.strip().lower() == "select pg_catalog.version()":
             return "SELECT 'PostgreSQL 14.0 (DuckDB proxy)' as version"
-        return super().rewrite(sql)
+        sql_limpo = limpar_dialeto_pg_para_duckdb(sql)
+        reescrito = super().rewrite(sql_limpo)
+        return limpar_dialeto_pg_para_duckdb(reescrito)
 
 
 class DuckDB2Session(DuckDBSession):
-    """Extensão do DuckDBSession compatível com DuckDB 2.x (usa to_arrow_reader)."""
+    """Extensão do DuckDBSession compatível com DuckDB 2.x e introspecção do DBeaver."""
 
-    def execute_sql(self, sql: str, params=None) -> DuckDBQueryResult:
-        # No DuckDB 2.x, fetch_record_batch() foi substituído por to_arrow_reader().
-        # Para preservar toda a lógica de transação e reescrita do Buena Vista,
-        # interceptamos apenas a leitura do resultado quando necessário.
-        if hasattr(self._cursor, "fetch_record_batch"):
-            return super().execute_sql(sql, params)
+    def rewrite_sql(self, sql: str) -> str:
+        return limpar_dialeto_pg_para_duckdb(super().rewrite_sql(sql))
 
+    def execute_sql(self, sql: str, params=None) -> DuckDB2QueryResult:
         import sqlglot
 
         status = ""
@@ -65,7 +138,7 @@ class DuckDB2Session(DuckDBSession):
                 self.in_txn = False
                 status = "ROLLBACK"
             elif "begin" in lsql or "start transaction" in lsql:
-                return DuckDBQueryResult(status="BEGIN")
+                return DuckDB2QueryResult(status="BEGIN")
         elif "begin" in lsql or "start transaction" in lsql:
             lsql = "begin"
             self.in_txn = True
@@ -73,7 +146,7 @@ class DuckDB2Session(DuckDBSession):
 
         sql_reescrito = self.rewrite_sql(sql)
         if not sql_reescrito or not sql_reescrito.strip():
-            return DuckDBQueryResult(status="SET")
+            return DuckDB2QueryResult(status="SET")
 
         if params:
             self._cursor.execute(sql_reescrito, params)
@@ -81,7 +154,7 @@ class DuckDB2Session(DuckDBSession):
             self._cursor.execute(sql_reescrito)
 
         if status:
-            return DuckDBQueryResult(status=status)
+            return DuckDB2QueryResult(status=status)
 
         rb = None
         if self._cursor.description:
@@ -89,8 +162,13 @@ class DuckDB2Session(DuckDBSession):
                 self.refresh_config()
                 status = "LOAD"
             elif not ("insert " in lsql or "update " in lsql or "delete " in lsql):
-                rb = self._cursor.to_arrow_reader()
-        return DuckDBQueryResult(rb, status)
+                # Drena o resultado para Arrow em memória imediatamente para evitar
+                # `Resource In Use Error: connection has an open result` no DuckDB 2.x.
+                if hasattr(self._cursor, "to_arrow_table"):
+                    rb = self._cursor.to_arrow_table().to_reader()
+                else:
+                    rb = self._cursor.fetch_record_batch()
+        return DuckDB2QueryResult(rb, status)
 
 
 class DuckDB2Connection(DuckDBConnection):
