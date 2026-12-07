@@ -3921,3 +3921,592 @@ def exportar_consolidado_banco(
         "tamanho_mb": tamanho_mb,
         "duracao_segundos": duracao,
     }
+
+
+# -----------------------------------------------------------------------------
+# Fase 4 — Painel de Produção, Metas & Cadastro Rápido de Equipes
+# -----------------------------------------------------------------------------
+_ORDEM_REGIONAIS_PADRAO: tuple[str, ...] = (
+    "Metropolitana",
+    "Norte",
+    "Sul",
+    "Sertaneja",
+    "Sem Regional",
+)
+
+_EXPR_REGIONAL_SQL: str = """
+CASE
+    WHEN UPPER(TRIM(COALESCE(origem, ''))) IN ('METROPOLITANO', 'METROPOLITANA') THEN 'Metropolitana'
+    WHEN UPPER(TRIM(COALESCE(origem, ''))) = 'NORTE' THEN 'Norte'
+    WHEN UPPER(TRIM(COALESCE(origem, ''))) = 'SUL' THEN 'Sul'
+    WHEN UPPER(TRIM(COALESCE(origem, ''))) = 'SERTANEJA' THEN 'Sertaneja'
+    ELSE 'Sem Regional'
+END
+""".strip()
+
+
+def cadastrar_equipe_banco(
+    codigo_equipe: str,
+    colaborador: str,
+    *,
+    tipo_veiculo: str = VEICULO_PADRAO,
+    contrato: str | None = None,
+    cidade: str | None = None,
+    funcao: str | None = None,
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+) -> dict[str, Any]:
+    """Cadastra ou atualiza uma equipe diretamente na tabela `equipes` do DuckDB.
+
+    Usada pelo alerta proativo de Equipes Fora da Lista (`vw_pendencias_cadastro`)
+    na visão Produção & Metas para resolver pendências sem editar planilhas externas.
+    """
+    cod_original = str(codigo_equipe or "").strip()
+    cod_norm = normalizar_codigo_equipe(cod_original)
+    if not cod_norm:
+        raise ValueError("Informe um código de equipe válido (ex.: 739 ou SER739T).")
+
+    colab_limpo = str(colaborador or "").strip()
+    if not colab_limpo:
+        raise ValueError("Informe o nome do colaborador / equipe.")
+
+    veic_limpo = normalizar_veiculo(tipo_veiculo, fallback=VEICULO_PADRAO)
+    contrato_limpo = str(contrato or "").strip() or None
+    cidade_limpa = str(cidade or "").strip() or None
+    funcao_limpa = str(funcao or "").strip() or None
+
+    with _usar_conexao(caminho_banco, read_only=False) as con:
+        existe = (
+            con.execute(
+                f"SELECT 1 FROM {TABELA_EQUIPES} WHERE codigo_equipe_norm = ? LIMIT 1",
+                [cod_norm],
+            ).fetchone()
+            is not None
+        )
+        con.execute("BEGIN TRANSACTION")
+        try:
+            con.execute(
+                f"""
+                INSERT INTO {TABELA_EQUIPES} (
+                    codigo_equipe_norm,
+                    codigo_equipe_original,
+                    colaborador,
+                    funcao,
+                    contrato,
+                    cidade,
+                    tipo_veiculo,
+                    atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (codigo_equipe_norm) DO UPDATE SET
+                    codigo_equipe_original = EXCLUDED.codigo_equipe_original,
+                    colaborador = EXCLUDED.colaborador,
+                    funcao = COALESCE(EXCLUDED.funcao, {TABELA_EQUIPES}.funcao),
+                    contrato = COALESCE(EXCLUDED.contrato, {TABELA_EQUIPES}.contrato),
+                    cidade = COALESCE(EXCLUDED.cidade, {TABELA_EQUIPES}.cidade),
+                    tipo_veiculo = EXCLUDED.tipo_veiculo,
+                    atualizado_em = EXCLUDED.atualizado_em
+                """,
+                [
+                    cod_norm,
+                    cod_original or cod_norm,
+                    colab_limpo,
+                    funcao_limpa,
+                    contrato_limpo,
+                    cidade_limpa,
+                    veic_limpo,
+                ],
+            )
+            con.execute("COMMIT")
+            con.execute("CHECKPOINT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+
+    return {
+        "codigo_equipe_norm": cod_norm,
+        "codigo_equipe_original": cod_original or cod_norm,
+        "colaborador": colab_limpo,
+        "tipo_veiculo": veic_limpo,
+        "contrato": contrato_limpo or "",
+        "cidade": cidade_limpa or "",
+        "funcao": funcao_limpa or "",
+        "ja_existia": existe,
+    }
+
+
+def _ordenar_regionais(lista: list[str]) -> list[str]:
+    ordem_idx = {nome: i for i, nome in enumerate(_ORDEM_REGIONAIS_PADRAO)}
+    return sorted(lista, key=lambda r: (ordem_idx.get(r, 99), r))
+
+
+def _chave_ordenacao_tipo_atividade(texto: str) -> tuple[int, str]:
+    limpo = texto.strip()
+    eh_numero = bool(re.fullmatch(r"\d+([.,]\d+)?", limpo))
+    return (1 if eh_numero else 0, limpo.casefold())
+
+
+def obter_opcoes_filtros_painel_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    ciclo: str | None = None,
+) -> dict[str, Any]:
+    """Retorna opções de filtros (ciclos, regionais, veículos, equipes, cidades, atividades)
+    lendo exclusivamente `vw_fechamento_enriquecido` (100% LGPD-safe)."""
+    ciclos = listar_ciclos_banco(fonte)["ciclos"]
+    ciclo_resolvido: str | None = None
+    if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
+        res_c = resolver_nome_ciclo(str(ciclo), ciclos)
+        if res_c.get("encontrado"):
+            ciclo_resolvido = res_c["ciclo"]
+
+    where_sql = ""
+    params: list[Any] = []
+    if ciclo_resolvido:
+        where_sql = "WHERE ciclo = ?"
+        params.append(ciclo_resolvido)
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        regionais_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"SELECT DISTINCT {_EXPR_REGIONAL_SQL} AS reg FROM {VIEW_ENRIQUECIDA} {where_sql}",
+                params,
+            ).fetchall()
+            if r[0] is not None
+        ]
+        veiculos_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT COALESCE(NULLIF(TRIM(tipo_veiculo), ''), '{VEICULO_PADRAO}') AS v
+                FROM {VIEW_ENRIQUECIDA}
+                {where_sql}
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+            if r[0] is not None
+        ]
+        equipes_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(nome_equipe) AS eq
+                FROM {VIEW_ENRIQUECIDA}
+                {where_sql}
+                {"AND" if where_sql else "WHERE"} nome_equipe IS NOT NULL AND TRIM(nome_equipe) <> ''
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        ]
+        cidades_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(cidade) AS cid
+                FROM {VIEW_ENRIQUECIDA}
+                {where_sql}
+                {"AND" if where_sql else "WHERE"} cidade IS NOT NULL AND TRIM(cidade) <> ''
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        ]
+        atividades_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(tipo_atividade) AS ta
+                FROM {VIEW_ENRIQUECIDA}
+                {where_sql}
+                {"AND" if where_sql else "WHERE"} tipo_atividade IS NOT NULL AND TRIM(tipo_atividade) <> ''
+                """,
+                params,
+            ).fetchall()
+        ]
+        contratos_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(contrato) AS c
+                FROM {TABELA_EQUIPES}
+                WHERE contrato IS NOT NULL AND TRIM(contrato) <> ''
+                ORDER BY 1
+                """
+            ).fetchall()
+        ]
+
+    veiculos_ordenados = [v for v in ("Moto", "Carro") if v in veiculos_raw]
+    for v in veiculos_raw:
+        if v not in veiculos_ordenados:
+            veiculos_ordenados.append(v)
+
+    return {
+        "ciclos": ciclos,
+        "ciclo_selecionado": ciclo_resolvido,
+        "regionais": _ordenar_regionais(regionais_raw),
+        "veiculos": veiculos_ordenados or ["Moto", "Carro"],
+        "equipes": equipes_raw,
+        "cidades": cidades_raw,
+        "tipos_atividade": sorted(atividades_raw, key=_chave_ordenacao_tipo_atividade),
+        "contratos": contratos_raw,
+    }
+
+
+def consultar_painel_producao_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    ciclo: str | None = None,
+    regionais: list[str] | None = None,
+    veiculos: list[str] | None = None,
+    equipes: list[str] | None = None,
+    cidades: list[str] | None = None,
+    tipos_atividade: list[str] | None = None,
+    metas_config: dict[str, int] | None = None,
+    mapa_veiculos: dict[str, str] | None = None,
+    modo_contagem_os: str = MODO_CONTAGEM_UNICA,
+    ocultar_zerados: bool = False,
+) -> dict[str, Any]:
+    """Consulta agregada LGPD-safe para a visão `Produção & Metas` (Fase 4).
+
+    Retorna:
+    - `kpis`: Total OS, Concluídas, Improdutivas, Taxa de Execução %, SLA %, Faturamento R$,
+      equipes ativas e equipes que bateram a meta.
+    - `regionais`: estrutura hierárquica Regional -> Equipes com subtotais e progresso de meta.
+    - `equipes`: lista plana das linhas (Regional + Equipe) para tabela ordenável/exportação.
+    - `detalhes_equipe_unica`: quando exatamente 1 equipe está no resultado, traz top serviços
+      concluídos e top motivos de improdutiva para o PDF Mobile de 1 página.
+    """
+    ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
+    ciclo_resolvido: str | None = None
+    if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
+        res_c = resolver_nome_ciclo(str(ciclo), ciclos_disp)
+        ciclo_resolvido = res_c["ciclo"] if res_c.get("encontrado") else None
+        if ciclo_resolvido is None:
+            return {
+                "encontrado": False,
+                "erro": f"Ciclo '{ciclo}' não encontrado na base.",
+                "ciclo_selecionado": ciclo,
+                "ciclos_disponiveis": ciclos_disp,
+                "kpis": {
+                    "total_os": 0,
+                    "concluidas": 0,
+                    "improdutivas": 0,
+                    "taxa_execucao_pct": 0.0,
+                    "sla_pct": None,
+                    "sla_avaliados": 0,
+                    "faturamento_total": 0.0,
+                    "total_equipes": 0,
+                    "equipes_bateram_meta": 0,
+                },
+                "regionais": [],
+                "equipes": [],
+                "detalhes_equipe_unica": None,
+            }
+
+    metas = {
+        "Moto": int((metas_config or {}).get("Moto", META_MOTO_PADRAO)),
+        "Carro": int((metas_config or {}).get("Carro", META_CARRO_PADRAO)),
+    }
+    mapa_fallback = {
+        str(k).strip(): normalizar_veiculo(v, fallback=VEICULO_PADRAO)
+        for k, v in (mapa_veiculos or {}).items()
+        if str(k).strip()
+    }
+    eh_os_unica = modo_contagem_os == MODO_CONTAGEM_UNICA
+
+    condicoes: list[str] = ["nome_equipe IS NOT NULL", "TRIM(nome_equipe) <> ''"]
+    params: list[Any] = []
+
+    if ciclo_resolvido:
+        condicoes.append("ciclo = ?")
+        params.append(ciclo_resolvido)
+
+    if regionais:
+        regs_limpos = [str(r).strip() for r in regionais if str(r).strip()]
+        if regs_limpos:
+            placeholders = ", ".join(["?"] * len(regs_limpos))
+            condicoes.append(f"({_EXPR_REGIONAL_SQL}) IN ({placeholders})")
+            params.extend(regs_limpos)
+
+    if equipes:
+        eqs_limpos = [str(e).strip() for e in equipes if str(e).strip()]
+        if eqs_limpos:
+            placeholders = ", ".join(["?"] * len(eqs_limpos))
+            condicoes.append(f"TRIM(nome_equipe) IN ({placeholders})")
+            params.extend(eqs_limpos)
+
+    if cidades:
+        cids_limpos = [str(c).strip() for c in cidades if str(c).strip()]
+        if cids_limpos:
+            placeholders = ", ".join(["?"] * len(cids_limpos))
+            condicoes.append(f"TRIM(cidade) IN ({placeholders})")
+            params.extend(cids_limpos)
+
+    if tipos_atividade:
+        tas_limpos = [str(t).strip() for t in tipos_atividade if str(t).strip()]
+        if tas_limpos:
+            placeholders = ", ".join(["?"] * len(tas_limpos))
+            condicoes.append(f"TRIM(tipo_atividade) IN ({placeholders})")
+            params.extend(tas_limpos)
+
+    veiculos_filtro = {
+        normalizar_veiculo(v, fallback="")
+        for v in (veiculos or [])
+        if normalizar_veiculo(v, fallback="") in {"Moto", "Carro"}
+    }
+
+    where_clause = " AND ".join(condicoes)
+    expr_os_chave = "COALESCE(NULLIF(TRIM(ordem_servico), ''), CAST(id AS VARCHAR))"
+    expr_concluidas = (
+        f"COUNT(DISTINCT CASE WHEN status_norm = 'concluido' THEN {expr_os_chave} END)"
+        if eh_os_unica
+        else "COUNT(*) FILTER (WHERE status_norm = 'concluido')"
+    )
+    expr_improdutivas = "COUNT(*) FILTER (WHERE status_norm = 'nao concluido')"
+
+    sql_equipes = f"""
+        SELECT
+            {_EXPR_REGIONAL_SQL} AS regional,
+            COALESCE(NULLIF(TRIM(codigo_equipe_norm), ''), '') AS codigo_equipe_norm,
+            TRIM(nome_equipe) AS nome_equipe,
+            MAX(COALESCE(equipe_cadastrada, FALSE)) AS equipe_cadastrada,
+            COALESCE(MAX(NULLIF(TRIM(tipo_veiculo), '')), '{VEICULO_PADRAO}') AS tipo_veiculo,
+            COALESCE(MAX(NULLIF(TRIM(cidade_equipe), '')), '') AS cidade_equipe,
+            COALESCE(MAX(NULLIF(TRIM(contrato_equipe), '')), '') AS contrato_equipe,
+            COUNT(*) AS total_linhas,
+            {expr_concluidas} AS concluidas,
+            {expr_improdutivas} AS improdutivas,
+            COUNT(*) FILTER (WHERE dentro_do_sla IS TRUE) AS sla_ok,
+            COUNT(dentro_do_sla) AS sla_avaliados,
+            COALESCE(SUM(valor_final), 0) AS faturamento,
+            COUNT(DISTINCT data_atividade) AS dias_trabalhados,
+            COUNT(DISTINCT ciclo) AS ciclos_ativos
+        FROM {VIEW_ENRIQUECIDA}
+        WHERE {where_clause}
+        GROUP BY 1, 2, 3
+        ORDER BY 1, concluidas DESC, nome_equipe
+    """
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(sql_equipes, params).fetchall()
+
+        linhas_equipes: list[dict[str, Any]] = []
+        for r in rows:
+            reg = str(r[0])
+            cod_norm = str(r[1] or "")
+            nome_eq = str(r[2])
+            cadastrada = bool(r[3])
+            veic_db = normalizar_veiculo(r[4], fallback=VEICULO_PADRAO)
+            veic_efetivo = veic_db if cadastrada else mapa_fallback.get(nome_eq, veic_db)
+
+            if veiculos_filtro and veic_efetivo not in veiculos_filtro:
+                continue
+
+            concluidas = int(r[8] or 0)
+            improdutivas = int(r[9] or 0)
+            total_os = concluidas + improdutivas if eh_os_unica else int(r[7] or 0)
+            if ocultar_zerados and concluidas <= 0:
+                continue
+
+            denom_exec = concluidas + improdutivas
+            taxa_exec = round((concluidas / denom_exec) * 100.0, 1) if denom_exec > 0 else 0.0
+            sla_ok = int(r[10] or 0)
+            sla_aval = int(r[11] or 0)
+            sla_pct = round((sla_ok / sla_aval) * 100.0, 1) if sla_aval > 0 else None
+            fat = round(float(r[12] or 0.0), 2)
+            dias_trab = int(r[13] or 0)
+            ciclos_at = max(1, int(r[14] or 1))
+            media_dia = round(concluidas / dias_trab, 1) if dias_trab > 0 else 0.0
+
+            meta_base = int(metas.get(veic_efetivo, META_MOTO_PADRAO))
+            meta_aplicada = meta_base if ciclo_resolvido else meta_base * ciclos_at
+            pct_meta = round((concluidas / meta_aplicada) * 100.0, 1) if meta_aplicada > 0 else 0.0
+            saldo_meta = max(0, meta_aplicada - concluidas)
+            bateu = concluidas >= meta_aplicada if meta_aplicada > 0 else True
+
+            linhas_equipes.append(
+                {
+                    "regional": reg,
+                    "codigo_equipe_norm": cod_norm,
+                    "nome_equipe": nome_eq,
+                    "equipe_cadastrada": cadastrada,
+                    "tipo_veiculo": veic_efetivo,
+                    "cidade_equipe": str(r[5] or ""),
+                    "contrato_equipe": str(r[6] or ""),
+                    "total_os": total_os,
+                    "concluidas": concluidas,
+                    "improdutivas": improdutivas,
+                    "taxa_execucao_pct": taxa_exec,
+                    "sla_ok": sla_ok,
+                    "sla_avaliados": sla_aval,
+                    "sla_pct": sla_pct,
+                    "faturamento": fat,
+                    "dias_trabalhados": dias_trab,
+                    "media_diaria": media_dia,
+                    "ciclos_ativos": ciclos_at,
+                    "meta": meta_aplicada,
+                    "pct_meta": pct_meta,
+                    "saldo_meta": saldo_meta,
+                    "bateu_meta": bateu,
+                }
+            )
+
+        # Agrupamento hierárquico Regional -> Equipes
+        por_regional: dict[str, list[dict[str, Any]]] = {}
+        for item in linhas_equipes:
+            por_regional.setdefault(item["regional"], []).append(item)
+
+        regionais_estruturadas: list[dict[str, Any]] = []
+        for nome_reg in _ordenar_regionais(list(por_regional.keys())):
+            eqs_reg = por_regional[nome_reg]
+            tot_os_r = sum(e["total_os"] for e in eqs_reg)
+            conc_r = sum(e["concluidas"] for e in eqs_reg)
+            imp_r = sum(e["improdutivas"] for e in eqs_reg)
+            denom_r = conc_r + imp_r
+            taxa_r = round((conc_r / denom_r) * 100.0, 1) if denom_r > 0 else 0.0
+            sla_ok_r = sum(e["sla_ok"] for e in eqs_reg)
+            sla_av_r = sum(e["sla_avaliados"] for e in eqs_reg)
+            sla_pct_r = round((sla_ok_r / sla_av_r) * 100.0, 1) if sla_av_r > 0 else None
+            fat_r = round(sum(e["faturamento"] for e in eqs_reg), 2)
+            meta_r = sum(e["meta"] for e in eqs_reg)
+            pct_meta_r = round((conc_r / meta_r) * 100.0, 1) if meta_r > 0 else 0.0
+            bateram_r = sum(1 for e in eqs_reg if e["bateu_meta"])
+
+            regionais_estruturadas.append(
+                {
+                    "regional": nome_reg,
+                    "total_equipes": len(eqs_reg),
+                    "equipes_bateram_meta": bateram_r,
+                    "total_os": tot_os_r,
+                    "concluidas": conc_r,
+                    "improdutivas": imp_r,
+                    "taxa_execucao_pct": taxa_r,
+                    "sla_ok": sla_ok_r,
+                    "sla_avaliados": sla_av_r,
+                    "sla_pct": sla_pct_r,
+                    "faturamento": fat_r,
+                    "meta_total": meta_r,
+                    "pct_meta": pct_meta_r,
+                    "equipes": eqs_reg,
+                }
+            )
+
+        # KPIs consolidados do recorte
+        tot_os_g = sum(e["total_os"] for e in linhas_equipes)
+        conc_g = sum(e["concluidas"] for e in linhas_equipes)
+        imp_g = sum(e["improdutivas"] for e in linhas_equipes)
+        denom_g = conc_g + imp_g
+        taxa_g = round((conc_g / denom_g) * 100.0, 1) if denom_g > 0 else 0.0
+        sla_ok_g = sum(e["sla_ok"] for e in linhas_equipes)
+        sla_av_g = sum(e["sla_avaliados"] for e in linhas_equipes)
+        sla_pct_g = round((sla_ok_g / sla_av_g) * 100.0, 1) if sla_av_g > 0 else None
+        fat_g = round(sum(e["faturamento"] for e in linhas_equipes), 2)
+        meta_g = sum(e["meta"] for e in linhas_equipes)
+        pct_meta_g = round((conc_g / meta_g) * 100.0, 1) if meta_g > 0 else 0.0
+
+        # Equipes distintas no resultado (para detectar modo 1 equipe no PDF Mobile)
+        equipes_unicas_nomes = sorted({e["nome_equipe"] for e in linhas_equipes})
+        bateram_g = sum(1 for e in linhas_equipes if e["bateu_meta"])
+
+        detalhes_equipe_unica: dict[str, Any] | None = None
+        if len(equipes_unicas_nomes) == 1:
+            eq_alvo = equipes_unicas_nomes[0]
+            cond_eq = list(condicoes) + ["TRIM(nome_equipe) = ?"]
+            params_eq = list(params) + [eq_alvo]
+            where_eq = " AND ".join(cond_eq)
+
+            rows_srv = con.execute(
+                f"""
+                SELECT
+                    COALESCE(NULLIF(TRIM(tipo_atividade), ''), NULLIF(TRIM(descricao_servico), ''), 'Não informado') AS servico,
+                    COUNT(*) AS qtd,
+                    COALESCE(SUM(valor_final), 0) AS fat
+                FROM {VIEW_ENRIQUECIDA}
+                WHERE {where_eq} AND status_norm = 'concluido'
+                GROUP BY 1
+                ORDER BY qtd DESC, fat DESC
+                LIMIT 5
+                """,
+                params_eq,
+            ).fetchall()
+
+            rows_mot = con.execute(
+                f"""
+                SELECT
+                    COALESCE(NULLIF(TRIM(motivo_nao_execucao_efetivo), ''), 'Sem motivo informado') AS motivo,
+                    COUNT(*) AS qtd
+                FROM {VIEW_ENRIQUECIDA}
+                WHERE {where_eq} AND status_norm = 'nao concluido'
+                GROUP BY 1
+                ORDER BY qtd DESC
+                LIMIT 5
+                """,
+                params_eq,
+            ).fetchall()
+
+            eq_itens = [e for e in linhas_equipes if e["nome_equipe"] == eq_alvo]
+            prim = eq_itens[0]
+            detalhes_equipe_unica = {
+                "nome_equipe": eq_alvo,
+                "codigo_equipe_norm": prim["codigo_equipe_norm"],
+                "tipo_veiculo": prim["tipo_veiculo"],
+                "cidade_equipe": prim["cidade_equipe"],
+                "contrato_equipe": prim["contrato_equipe"],
+                "regionais": [e["regional"] for e in eq_itens],
+                "total_os": sum(e["total_os"] for e in eq_itens),
+                "concluidas": sum(e["concluidas"] for e in eq_itens),
+                "improdutivas": sum(e["improdutivas"] for e in eq_itens),
+                "taxa_execucao_pct": taxa_g,
+                "sla_pct": sla_pct_g,
+                "sla_avaliados": sla_av_g,
+                "faturamento": fat_g,
+                "dias_trabalhados": max(e["dias_trabalhados"] for e in eq_itens),
+                "media_diaria": round(
+                    sum(e["concluidas"] for e in eq_itens)
+                    / max(1, max(e["dias_trabalhados"] for e in eq_itens)),
+                    1,
+                ),
+                "meta": prim["meta"],
+                "pct_meta": round(
+                    (sum(e["concluidas"] for e in eq_itens) / prim["meta"]) * 100.0, 1
+                )
+                if prim["meta"] > 0
+                else 0.0,
+                "saldo_meta": max(0, prim["meta"] - sum(e["concluidas"] for e in eq_itens)),
+                "bateu_meta": sum(e["concluidas"] for e in eq_itens) >= prim["meta"],
+                "top_servicos": [
+                    {"servico": str(s[0]), "qtd": int(s[1]), "faturamento": round(float(s[2] or 0.0), 2)}
+                    for s in rows_srv
+                ],
+                "top_motivos_improd": [
+                    {"motivo": str(m[0]), "qtd": int(m[1])}
+                    for m in rows_mot
+                ],
+            }
+
+    return {
+        "encontrado": True,
+        "ciclo_selecionado": ciclo_resolvido or "Todos os ciclos",
+        "ciclos_disponiveis": ciclos_disp,
+        "modo_contagem_os": modo_contagem_os,
+        "metas_aplicadas": metas,
+        "kpis": {
+            "total_os": tot_os_g,
+            "concluidas": conc_g,
+            "improdutivas": imp_g,
+            "taxa_execucao_pct": taxa_g,
+            "sla_pct": sla_pct_g,
+            "sla_avaliados": sla_av_g,
+            "faturamento_total": fat_g,
+            "total_equipes": len(equipes_unicas_nomes),
+            "total_linhas_hierarquia": len(linhas_equipes),
+            "equipes_bateram_meta": bateram_g,
+            "meta_total": meta_g,
+            "pct_meta_geral": pct_meta_g,
+        },
+        "regionais": regionais_estruturadas,
+        "equipes": linhas_equipes,
+        "detalhes_equipe_unica": detalhes_equipe_unica,
+    }
