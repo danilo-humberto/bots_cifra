@@ -17,14 +17,16 @@ O **Bot Corte Sergipe** opera como um assistente analítico local para o contrat
 
 ## 2. O Que o Sistema Já Faz Hoje
 
-### Consultas no Chat (8 ferramentas determinísticas + Text-to-SQL seguro)
+### Consultas no Chat (10 ferramentas determinísticas + Text-to-SQL seguro)
 - **Visão geral e ciclos:** lista ciclos em ordem cronológica e entende datas naturais (*"outubro de 2026"*, *"último ciclo"*, *"ciclo anterior"*).
 - **Operadores e equipes:** conta equipes no total ou por ciclo, já trazendo o nome real do colaborador e o tipo de veículo (`Moto` ou `Carro`) da aba `Códigos TOA`.
 - **Produção de OS e status:** contabiliza OS concluídas (com transparência entre OS única e linhas concluídas) e a distribuição entre `Concluído` e `Não Concluído`.
-- **Avaliação de metas:** identifica quem bateu e quem não bateu a meta (Moto padrão `500` / Carro padrão `60`, editáveis pela interface), com percentual atingido, saldo faltante e faixas de desempenho.
+- **Avaliação de metas e ritmo diário:** identifica quem bateu e quem não bateu a meta (Moto padrão `500` / Carro padrão `60`, editáveis pela interface), trazendo percentual atingido, saldo faltante, **dias trabalhados**, **média diária de OS**, **projeção de ciclo cheio** e sinalização automática de ciclo parcial (diferenciando baixa produtividade de férias/afastamentos/admissões recentes via `avaliar_metas` e `consultar_ritmo_diario_equipes`).
+- **Tempos padronizados, SLA e dia da semana (`consultar_tempos_e_sla`):** calcula duração média/mediana (`duracao_minutos`), deslocamento médio/mediano (`deslocamento_minutos`), taxa de cumprimento de SLA (`dentro_do_sla`, com transparência de cobertura e precisão `timestamp` vs. `data`), comparativo Moto vs. Carro e produtividade/SLA por dia da semana (`dia_semana`).
 - **Faturamento (R$):** calcula faturamento total geral ou por ciclo (alinhado centavo a centavo com a planilha de fechamento), separando serviços concluídos e improdutivas (`Não Concluído`), além de rankings de top serviços e top equipes.
 - **Auditoria de cadastro:** aponta códigos de equipe presentes no fechamento sem cadastro em `Códigos TOA` e serviços concluídos sem preço unitário.
 - **Consultas cruzadas sob demanda (`consultar_sql_analitico`):** executa DuckDB SQL somente leitura (`read_only=True`, sem acesso externo) sobre a lista branca LGPD-safe (`vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e `vw_pendencias_cadastro`), com validação pela AST nativa do DuckDB, `LIMIT` automático, *timeout* real e exibição da consulta SQL em bloco expansível no chat.
+- **Consistência de veículos no DuckDB:** edições manuais de `Moto`/`Carro` feitas na interface atualizam diretamente a tabela `equipes` do DuckDB, garantindo consistência imediata entre chat, consultas SQL analíticas e exportação consolidada.
 
 ### Visualizações Interativas (8 gráficos prontos)
 - Panorama de metas de 100% das equipes (proporção, faixas de atingimento e curva ranqueada).
@@ -72,13 +74,13 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 2 — Padronização de Tempos, SLA e Consistência do Banco *(Prioridade Alta)*
+### Fase 2 — Padronização de Tempos, SLA e Consistência do Banco *(Concluída)*
 **Objetivo:** Transformar dados de tempo e SLA em indicadores confiáveis e eliminar divergências entre configurações manuais e o banco.
 
-- [ ] Inspecionar os formatos reais de `duracao`, `tempo_deslocamento`, `inicio_sla`, `fim_sla` e `inicio_fim` na base de produção.
-- [ ] Adicionar colunas analíticas padronizadas no schema/view (`duracao_minutos`, `deslocamento_minutos`, `dentro_do_sla`, `dia_semana`) via nova migration (`002_tempos_e_sla.sql`).
-- [ ] Sincronizar edições manuais de tipo de veículo (`Moto`/`Carro`) da interface diretamente na tabela `equipes` do DuckDB, garantindo consistência total entre chat, SQL analítico e exportação consolidada.
-- [ ] Adicionar indicadores de **dias trabalhados por equipe no ciclo** e **média diária de OS**, permitindo diferenciar baixa performance de férias/afastamentos/admissões recentes.
+- [x] Inspecionar os formatos reais de `duracao`, `tempo_deslocamento`, `inicio_sla`, `fim_sla` e `inicio_fim` na base de produção.
+- [x] Adicionar colunas analíticas padronizadas no schema/view (`duracao_minutos`, `deslocamento_minutos`, `dentro_do_sla`, `dia_semana`) via nova migration (`002_tempos_e_sla.sql`).
+- [x] Sincronizar edições manuais de tipo de veículo (`Moto`/`Carro`) da interface diretamente na tabela `equipes` do DuckDB, garantindo consistência total entre chat, SQL analítico e exportação consolidada.
+- [x] Adicionar indicadores de **dias trabalhados por equipe no ciclo** e **média diária de OS**, permitindo diferenciar baixa performance de férias/afastamentos/admissões recentes.
 
 ---
 
