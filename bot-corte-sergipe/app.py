@@ -23,6 +23,7 @@ from agente import (
     MODELO_PADRAO,
     MODELOS_SUGERIDOS,
     RegistroFerramenta,
+    montar_atalhos_executivos,
     perguntar_ao_agente,
 )
 from banco import (
@@ -209,7 +210,9 @@ def _renderizar_graficos(graficos: list[EspecificacaoGrafico]) -> None:
 
 def _renderizar_consultas_sql(ferramentas: list[RegistroFerramenta]) -> None:
     """Exibe bloco expansível dedicado com o SQL analítico executado (auditoria gerencial)."""
-    consultas_sql = [f for f in ferramentas if f.nome == "consultar_sql_analitico"]
+    consultas_sql = [
+        f for f in ferramentas if f.nome in {"consultar_sql_analitico", "gerar_grafico_dinamico"}
+    ]
     if not consultas_sql:
         return
 
@@ -226,12 +229,18 @@ def _renderizar_consultas_sql(ferramentas: list[RegistroFerramenta]) -> None:
                 or ""
             ).strip()
 
-            if len(consultas_sql) > 1:
-                st.markdown(f"**Consulta #{idx}**")
+            origem_tag = (
+                f" • gráfico dinâmico (`{res.get('tipo_grafico') or item.argumentos.get('tipo_grafico', 'dinâmico')}`)"
+                if item.nome == "gerar_grafico_dinamico"
+                else ""
+            )
+            if len(consultas_sql) > 1 or origem_tag:
+                st.markdown(f"**Consulta #{idx}**{origem_tag}")
             if sql_texto:
                 st.code(sql_texto, language="sql")
 
-            if res.get("encontrado"):
+            sucesso_sql = bool(res.get("encontrado") or res.get("gerado"))
+            if sucesso_sql:
                 total_linhas = int(res.get("total_linhas_retornadas", 0))
                 duracao_ms = res.get("duracao_ms", 0)
                 limite_apl = res.get("limite_aplicado", 100)
@@ -307,6 +316,35 @@ def _processar_pergunta(
         )
 
 
+def _renderizar_grade_atalhos(
+    atalhos_executivos: list[dict[str, str]],
+    atalhos_visuais: list[dict[str, str]],
+    *,
+    prefixo_key: str,
+) -> None:
+    st.caption("**Atalhos Executivos (Diretoria & Comparativos)**")
+    cols_exec = st.columns(len(atalhos_executivos))
+    for idx, (col, item) in enumerate(zip(cols_exec, atalhos_executivos)):
+        if col.button(
+            item["rotulo"],
+            key=f"{prefixo_key}_exec_{idx}",
+            help=item["pergunta"],
+            width="stretch",
+        ):
+            st.session_state["pergunta_rapida"] = item["pergunta"]
+
+    st.caption("**Visualizações & Indicadores Operacionais**")
+    cols_vis = st.columns(len(atalhos_visuais))
+    for idx, (col, item) in enumerate(zip(cols_vis, atalhos_visuais)):
+        if col.button(
+            item["rotulo"],
+            key=f"{prefixo_key}_vis_{idx}",
+            help=item["pergunta"],
+            width="stretch",
+        ):
+            st.session_state["pergunta_rapida"] = item["pergunta"]
+
+
 def _renderizar_view_chatbot() -> None:
     """View 1: Interface focada de chatbot analítico em largura total."""
     resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
@@ -317,7 +355,7 @@ def _renderizar_view_chatbot() -> None:
 
     st.title("💬 Assistente de Produção & Faturamento")
     st.caption(
-        "Cálculos determinísticos em **DuckDB SQL** + gráficos interativos + Gemini API. "
+        "Cálculos determinísticos em **DuckDB SQL** + gráficos interativos (fixos e dinâmicos) + Gemini API. "
         "🔒 **LGPD:** a IA consulta apenas `vw_fechamento_enriquecido` (zero dados pessoais de moradores)."
     )
 
@@ -331,19 +369,13 @@ def _renderizar_view_chatbot() -> None:
             st.rerun()
         return
 
-    ciclo_exemplo = resumo["ciclos"][-1] if resumo["ciclos"] else "último ciclo"
-    sugestoes = [
-        f"Quantos operadores trabalharam no ciclo {ciclo_exemplo}?",
-        f"Qual foi o faturamento total no ciclo {ciclo_exemplo}?",
-        f"Gere um gráfico de desempenho vs meta no ciclo {ciclo_exemplo}",
-        "Gere um gráfico de faturamento por ciclo",
-    ]
-
-    with st.container():
-        cols = st.columns(len(sugestoes))
-        for col, texto_sugestao in zip(cols, sugestoes):
-            if col.button(texto_sugestao, width="stretch"):
-                st.session_state["pergunta_rapida"] = texto_sugestao
+    atalhos_exec, atalhos_vis = montar_atalhos_executivos(resumo.get("ciclos") or [])
+    if not st.session_state["mensagens"]:
+        with st.container(border=True):
+            _renderizar_grade_atalhos(atalhos_exec, atalhos_vis, prefixo_key="home")
+    else:
+        with st.expander("⚡ Atalhos executivos e perguntas rápidas", expanded=False):
+            _renderizar_grade_atalhos(atalhos_exec, atalhos_vis, prefixo_key="chat")
 
     for msg in st.session_state["mensagens"]:
         with st.chat_message(msg["role"]):
@@ -355,7 +387,7 @@ def _renderizar_view_chatbot() -> None:
                     _renderizar_auditoria(msg["ferramentas"])
 
     pergunta_usuario = st.chat_input(
-        "Pergunte sobre operadores, OS, metas, faturamento, CAPEX/OPEX, colaborador específico, cidade, ticket médio ou peça um gráfico..."
+        "Pergunte sobre resumo executivo, comparativo entre ciclos, quedas de produção, CAPEX/OPEX, metas, SLA ou peça um gráfico (barras, linhas, dispersão)..."
     )
     if not pergunta_usuario and st.session_state["pergunta_rapida"]:
         pergunta_usuario = st.session_state["pergunta_rapida"]
