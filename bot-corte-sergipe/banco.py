@@ -59,6 +59,15 @@ from dados import (
     padronizar_rotulo_status,
     resolver_nome_ciclo,
 )
+from geo import (
+    ORDEM_CATEGORIAS,
+    classificar_marcador_operacao,
+    construir_rota_cronologica_dia,
+    gerar_link_google_maps,
+    normalizar_coordenada_sergipe,
+    obter_cor_categoria,
+    obter_rotulo_categoria,
+)
 
 RAIZ_PROJETO: Path = Path(__file__).resolve().parent
 BANCO_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_corte.duckdb"
@@ -4509,4 +4518,583 @@ def consultar_painel_producao_banco(
         "regionais": regionais_estruturadas,
         "equipes": linhas_equipes,
         "detalhes_equipe_unica": detalhes_equipe_unica,
+    }
+
+
+# -----------------------------------------------------------------------------
+# Fase 5 — Mapa de Atuação, Rota do Dia & Seleção em Laço (LGPD-Safe Local)
+# -----------------------------------------------------------------------------
+_EXPR_REGIONAL_FECHAMENTO_SQL: str = """
+CASE
+    WHEN UPPER(TRIM(COALESCE(f.origem, ''))) IN ('METROPOLITANO', 'METROPOLITANA') THEN 'Metropolitana'
+    WHEN UPPER(TRIM(COALESCE(f.origem, ''))) = 'NORTE' THEN 'Norte'
+    WHEN UPPER(TRIM(COALESCE(f.origem, ''))) = 'SUL' THEN 'Sul'
+    WHEN UPPER(TRIM(COALESCE(f.origem, ''))) = 'SERTANEJA' THEN 'Sertaneja'
+    ELSE 'Sem Regional'
+END
+""".strip()
+
+_EXPR_FIM_SLA_TS_SQL: str = """
+CASE
+    WHEN f.fim_sla IS NULL THEN NULL
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%d/%m/%Y %H:%M:%S')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%d/%m/%Y %H:%M')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%d/%m/%y %H:%M:%S')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%d/%m/%y %H:%M')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(REPLACE(TRIM(f.fim_sla), 'T', ' '), '%Y-%m-%d %H:%M:%S')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}$')
+        THEN TRY_STRPTIME(REPLACE(TRIM(f.fim_sla), 'T', ' '), '%Y-%m-%d %H:%M')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{2}/[0-9]{2}/[0-9]{4}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%d/%m/%Y')
+    WHEN regexp_matches(TRIM(f.fim_sla), '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        THEN TRY_STRPTIME(TRIM(f.fim_sla), '%Y-%m-%d')
+    ELSE NULL
+END
+""".strip()
+
+_EXPR_FIM_EXECUCAO_TS_SQL: str = """
+CASE
+    WHEN f._data_atividade IS NOT NULL
+         AND f.inicio_fim IS NOT NULL
+         AND regexp_matches(
+             TRIM(f.inicio_fim),
+             '^([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*-\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]$'
+         )
+    THEN
+        CAST(f._data_atividade AS TIMESTAMP)
+        + CASE
+            WHEN (
+                CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 2)), ':', 1) AS INTEGER) * 60
+                + CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 2)), ':', 2) AS INTEGER)
+            ) < (
+                CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 1)), ':', 1) AS INTEGER) * 60
+                + CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 1)), ':', 2) AS INTEGER)
+            )
+            THEN INTERVAL 1 DAY
+            ELSE INTERVAL 0 DAY
+        END
+        + INTERVAL (CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 2)), ':', 1) AS INTEGER)) HOUR
+        + INTERVAL (CAST(split_part(TRIM(split_part(TRIM(f.inicio_fim), '-', 2)), ':', 2) AS INTEGER)) MINUTE
+    ELSE NULL
+END
+""".strip()
+
+
+def _normalizar_data_filtro_mapa(valor: date | datetime | str | None) -> str | None:
+    """Converte data informada (`YYYY-MM-DD`, `DD/MM/YYYY`, `date`, `datetime`) para ISO `YYYY-MM-DD`."""
+    if valor is None:
+        return None
+    if isinstance(valor, datetime):
+        return valor.date().isoformat()
+    if isinstance(valor, date):
+        return valor.isoformat()
+    texto = str(valor).strip()
+    if not texto or texto.casefold() in {"todos", "todas", "todos os dias", "todas as datas"}:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+        try:
+            return datetime.strptime(texto, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def obter_opcoes_filtros_mapa_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    ciclo: str | None = None,
+) -> dict[str, Any]:
+    """Retorna filtros e cobertura de GPS por ciclo para a visão `Mapa & Rota do Dia`.
+
+    Privacidade (LGPD): consulta estritamente local; nunca lê `nome_morador`, `endereco`,
+    `matricula_unidade_comercial`, `hidrometro`, `referencia`, `historico_movimentacao` ou `parecer`,
+    e nunca expõe coordenadas para a API da IA.
+    """
+    ciclos = listar_ciclos_banco(fonte)["ciclos"]
+    ciclo_resolvido: str | None = None
+    if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
+        res_c = resolver_nome_ciclo(str(ciclo), ciclos)
+        if res_c.get("encontrado"):
+            ciclo_resolvido = res_c["ciclo"]
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows_cov = con.execute(
+            f"""
+            SELECT
+                ciclo,
+                COUNT(*) AS total,
+                COUNT(*) FILTER (
+                    WHERE coordenada_x IS NOT NULL AND TRIM(coordenada_x) <> ''
+                      AND coordenada_y IS NOT NULL AND TRIM(coordenada_y) <> ''
+                ) AS com_coord
+            FROM {TABELA_FECHAMENTO}
+            GROUP BY ciclo
+            """
+        ).fetchall()
+
+        cobertura_por_ciclo: dict[str, dict[str, Any]] = {}
+        for r in rows_cov:
+            c_nome = str(r[0])
+            tot = int(r[1] or 0)
+            com_c = int(r[2] or 0)
+            pct = round((com_c / tot) * 100.0, 1) if tot > 0 else 0.0
+            cobertura_por_ciclo[c_nome] = {
+                "total": tot,
+                "com_coord": com_c,
+                "pct": pct,
+            }
+
+        ciclo_sugerido = ciclos[-1] if ciclos else None
+        for c in reversed(ciclos):
+            if cobertura_por_ciclo.get(c, {}).get("com_coord", 0) > 0:
+                ciclo_sugerido = c
+                break
+
+        where_sql = ""
+        params: list[Any] = []
+        if ciclo_resolvido:
+            where_sql = "WHERE f.ciclo = ?"
+            params.append(ciclo_resolvido)
+
+        and_prefix = "AND" if where_sql else "WHERE"
+
+        datas_raw = con.execute(
+            f"""
+            SELECT
+                CAST(f._data_atividade AS VARCHAR) AS data_iso,
+                COUNT(*) AS total,
+                COUNT(*) FILTER (
+                    WHERE f.coordenada_x IS NOT NULL AND TRIM(f.coordenada_x) <> ''
+                      AND f.coordenada_y IS NOT NULL AND TRIM(f.coordenada_y) <> ''
+                ) AS com_coord
+            FROM {TABELA_FECHAMENTO} AS f
+            {where_sql}
+            {and_prefix} f._data_atividade IS NOT NULL
+            GROUP BY 1
+            ORDER BY 1 DESC
+            """,
+            params,
+        ).fetchall()
+
+        regionais_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"SELECT DISTINCT {_EXPR_REGIONAL_FECHAMENTO_SQL} AS reg FROM {TABELA_FECHAMENTO} AS f {where_sql}",
+                params,
+            ).fetchall()
+            if r[0] is not None
+        ]
+        veiculos_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT COALESCE(NULLIF(TRIM(e.tipo_veiculo), ''), '{VEICULO_PADRAO}') AS v
+                FROM {TABELA_FECHAMENTO} AS f
+                LEFT JOIN {TABELA_EQUIPES} AS e ON f._codigo_equipe_norm = e.codigo_equipe_norm
+                {where_sql}
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+            if r[0] is not None
+        ]
+        equipes_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(COALESCE(e.colaborador, f.equipe)) AS eq
+                FROM {TABELA_FECHAMENTO} AS f
+                LEFT JOIN {TABELA_EQUIPES} AS e ON f._codigo_equipe_norm = e.codigo_equipe_norm
+                {where_sql}
+                {and_prefix} COALESCE(e.colaborador, f.equipe) IS NOT NULL
+                  AND TRIM(COALESCE(e.colaborador, f.equipe)) <> ''
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        ]
+        cidades_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(f.cidade) AS cid
+                FROM {TABELA_FECHAMENTO} AS f
+                {where_sql}
+                {and_prefix} f.cidade IS NOT NULL AND TRIM(f.cidade) <> ''
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        ]
+        bairros_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(f.bairro) AS br
+                FROM {TABELA_FECHAMENTO} AS f
+                {where_sql}
+                {and_prefix} f.bairro IS NOT NULL AND TRIM(f.bairro) <> ''
+                ORDER BY 1
+                """,
+                params,
+            ).fetchall()
+        ]
+        atividades_raw = [
+            str(r[0])
+            for r in con.execute(
+                f"""
+                SELECT DISTINCT TRIM(f.tipo_atividade) AS ta
+                FROM {TABELA_FECHAMENTO} AS f
+                {where_sql}
+                {and_prefix} f.tipo_atividade IS NOT NULL AND TRIM(f.tipo_atividade) <> ''
+                """,
+                params,
+            ).fetchall()
+        ]
+
+    datas_formatadas: list[dict[str, Any]] = []
+    for d_iso, tot_d, com_c_d in datas_raw:
+        iso_str = str(d_iso)
+        try:
+            rotulo_br = datetime.strptime(iso_str, "%Y-%m-%d").strftime("%d/%m/%Y")
+        except ValueError:
+            rotulo_br = iso_str
+        datas_formatadas.append(
+            {
+                "data_iso": iso_str,
+                "rotulo": rotulo_br,
+                "total": int(tot_d or 0),
+                "com_coord": int(com_c_d or 0),
+            }
+        )
+
+    veiculos_ordenados = [v for v in ("Moto", "Carro") if v in veiculos_raw]
+    for v in veiculos_raw:
+        if v not in veiculos_ordenados:
+            veiculos_ordenados.append(v)
+
+    return {
+        "ciclos": ciclos,
+        "ciclo_selecionado": ciclo_resolvido,
+        "ciclo_sugerido_gps": ciclo_sugerido,
+        "cobertura_gps_por_ciclo": cobertura_por_ciclo,
+        "datas": datas_formatadas,
+        "regionais": _ordenar_regionais(regionais_raw),
+        "veiculos": veiculos_ordenados or ["Moto", "Carro"],
+        "equipes": equipes_raw,
+        "cidades": cidades_raw,
+        "bairros": bairros_raw,
+        "tipos_atividade": sorted(atividades_raw, key=_chave_ordenacao_tipo_atividade),
+    }
+
+
+def consultar_pontos_mapa_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    *,
+    ciclo: str | None = None,
+    data_unica: date | datetime | str | None = None,
+    regionais: list[str] | None = None,
+    veiculos: list[str] | None = None,
+    equipes: list[str] | None = None,
+    cidades: list[str] | None = None,
+    bairros: list[str] | None = None,
+    tipos_atividade: list[str] | None = None,
+    categorias: list[str] | None = None,
+    destacar_fora_sla: bool = True,
+    mapa_veiculos: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Consulta geoespacial estritamente local para a visão `Mapa & Rota do Dia` (Fase 5).
+
+    Privacidade (LGPD):
+    - Lê diretamente do DuckDB local sem nunca trafegar coordenadas para a API da IA.
+    - NUNCA seleciona dados pessoais de moradores (`nome_morador`, `endereco`,
+      `matricula_unidade_comercial`, `hidrometro`, `referencia`, `historico_movimentacao`,
+      `parecer`).
+    - Normaliza coordenadas sem ponto decimal e valida a caixa geográfica de Sergipe.
+    - Quando o recorte contém exatamente 1 equipe e 1 dia, gera automaticamente a
+      `rota_dia` cronológica numerada (`1 -> 2 -> 3...`) via `inicio_fim`.
+    """
+    ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
+    ciclo_resolvido: str | None = None
+    if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
+        res_c = resolver_nome_ciclo(str(ciclo), ciclos_disp)
+        ciclo_resolvido = res_c["ciclo"] if res_c.get("encontrado") else None
+        if ciclo_resolvido is None:
+            return {
+                "encontrado": False,
+                "erro": f"Ciclo '{ciclo}' não encontrado na base.",
+                "ciclo_selecionado": ciclo,
+                "ciclos_disponiveis": ciclos_disp,
+                "pontos": [],
+                "resumo": {
+                    "total_registros_recorte": 0,
+                    "total_com_gps_valido": 0,
+                    "total_pontos_exibidos": 0,
+                    "total_sem_gps": 0,
+                    "total_fora_sergipe": 0,
+                    "cobertura_gps_pct": 0.0,
+                    "contagem_categorias": {c: 0 for c in ORDEM_CATEGORIAS},
+                    "equipes_distintas": 0,
+                    "datas_distintas": 0,
+                },
+                "rota_dia": None,
+                "equipes_no_recorte": [],
+                "datas_no_recorte": [],
+            }
+
+    data_iso_filtro = _normalizar_data_filtro_mapa(data_unica)
+    mapa_fallback = {
+        str(k).strip(): normalizar_veiculo(v, fallback=VEICULO_PADRAO)
+        for k, v in (mapa_veiculos or {}).items()
+        if str(k).strip()
+    }
+    veiculos_filtro = {
+        normalizar_veiculo(v, fallback="")
+        for v in (veiculos or [])
+        if normalizar_veiculo(v, fallback="") in {"Moto", "Carro"}
+    }
+    categorias_filtro = {str(c).strip() for c in (categorias or []) if str(c).strip()}
+
+    condicoes: list[str] = ["1 = 1"]
+    params: list[Any] = []
+
+    if ciclo_resolvido:
+        condicoes.append("f.ciclo = ?")
+        params.append(ciclo_resolvido)
+
+    if data_iso_filtro:
+        condicoes.append("f._data_atividade = CAST(? AS DATE)")
+        params.append(data_iso_filtro)
+
+    if regionais:
+        regs_limpos = [str(r).strip() for r in regionais if str(r).strip()]
+        if regs_limpos:
+            ph = ", ".join(["?"] * len(regs_limpos))
+            condicoes.append(f"({_EXPR_REGIONAL_FECHAMENTO_SQL}) IN ({ph})")
+            params.extend(regs_limpos)
+
+    if equipes:
+        eqs_limpos = [str(e).strip() for e in equipes if str(e).strip()]
+        if eqs_limpos:
+            ph = ", ".join(["?"] * len(eqs_limpos))
+            condicoes.append(f"TRIM(COALESCE(e.colaborador, f.equipe)) IN ({ph})")
+            params.extend(eqs_limpos)
+
+    if cidades:
+        cids_limpos = [str(c).strip() for c in cidades if str(c).strip()]
+        if cids_limpos:
+            ph = ", ".join(["?"] * len(cids_limpos))
+            condicoes.append(f"TRIM(f.cidade) IN ({ph})")
+            params.extend(cids_limpos)
+
+    if bairros:
+        bairs_limpos = [str(b).strip() for b in bairros if str(b).strip()]
+        if bairs_limpos:
+            ph = ", ".join(["?"] * len(bairs_limpos))
+            condicoes.append(f"TRIM(f.bairro) IN ({ph})")
+            params.extend(bairs_limpos)
+
+    if tipos_atividade:
+        tas_limpos = [str(t).strip() for t in tipos_atividade if str(t).strip()]
+        if tas_limpos:
+            ph = ", ".join(["?"] * len(tas_limpos))
+            condicoes.append(f"TRIM(f.tipo_atividade) IN ({ph})")
+            params.extend(tas_limpos)
+
+    where_clause = " AND ".join(condicoes)
+
+    # ATENÇÃO LGPD: projeção estritamente operacional (zero colunas de dados pessoais de moradores)
+    sql_mapa = f"""
+        WITH base_sla AS (
+            SELECT
+                f.id,
+                f.ciclo,
+                CAST(f._data_atividade AS VARCHAR) AS data_iso,
+                f.data AS data_original,
+                f.inicio_fim,
+                f.ordem_servico,
+                f.status_atividade,
+                f._status_norm AS status_norm,
+                f.tipo_atividade,
+                f.descricao_servico,
+                COALESCE(f.motivo_nao_execucao_padronizado, f.motivo_nao_execucao) AS motivo_nao_execucao,
+                f.bairro,
+                f.cidade,
+                {_EXPR_REGIONAL_FECHAMENTO_SQL} AS regional,
+                COALESCE(NULLIF(TRIM(f._codigo_equipe_norm), ''), '') AS codigo_equipe,
+                TRIM(COALESCE(e.colaborador, f.equipe, '')) AS equipe,
+                (e.codigo_equipe_norm IS NOT NULL) AS equipe_cadastrada,
+                COALESCE(NULLIF(TRIM(e.tipo_veiculo), ''), '{VEICULO_PADRAO}') AS tipo_veiculo,
+                f.coordenada_x,
+                f.coordenada_y,
+                {_EXPR_FIM_SLA_TS_SQL} AS fim_sla_ts,
+                {_EXPR_FIM_EXECUCAO_TS_SQL} AS fim_execucao_ts,
+                f._data_atividade AS data_atividade
+            FROM {TABELA_FECHAMENTO} AS f
+            LEFT JOIN {TABELA_EQUIPES} AS e
+                ON f._codigo_equipe_norm = e.codigo_equipe_norm
+            WHERE {where_clause}
+        )
+        SELECT
+            id,
+            ciclo,
+            data_iso,
+            data_original,
+            inicio_fim,
+            ordem_servico,
+            status_atividade,
+            status_norm,
+            tipo_atividade,
+            descricao_servico,
+            motivo_nao_execucao,
+            bairro,
+            cidade,
+            regional,
+            codigo_equipe,
+            equipe,
+            equipe_cadastrada,
+            tipo_veiculo,
+            coordenada_x,
+            coordenada_y,
+            CASE
+                WHEN fim_sla_ts IS NOT NULL AND fim_execucao_ts IS NOT NULL
+                    THEN (fim_execucao_ts <= fim_sla_ts)
+                WHEN fim_sla_ts IS NOT NULL AND data_atividade IS NOT NULL
+                    THEN (data_atividade <= CAST(fim_sla_ts AS DATE))
+                ELSE NULL
+            END AS dentro_do_sla
+        FROM base_sla
+    """
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(sql_mapa, params).fetchall()
+
+    total_recorte = 0
+    total_sem_gps = 0
+    total_fora_sergipe = 0
+    total_gps_valido = 0
+    contagem_categorias: dict[str, int] = {c: 0 for c in ORDEM_CATEGORIAS}
+    pontos_filtrados: list[dict[str, Any]] = []
+    equipes_set: set[str] = set()
+    datas_set: set[str] = set()
+
+    for idx, r in enumerate(rows):
+        equipe_nome = str(r[15] or "").strip()
+        cadastrada = bool(r[16])
+        veic_db = normalizar_veiculo(r[17], fallback=VEICULO_PADRAO)
+        veic_efetivo = veic_db if cadastrada else mapa_fallback.get(equipe_nome, veic_db)
+
+        if veiculos_filtro and veic_efetivo not in veiculos_filtro:
+            continue
+
+        total_recorte += 1
+        cx, cy = r[18], r[19]
+        cx_str = "" if cx is None else str(cx).strip()
+        cy_str = "" if cy is None else str(cy).strip()
+        if not cx_str or not cy_str:
+            total_sem_gps += 1
+            continue
+
+        norm = normalizar_coordenada_sergipe(cx_str, cy_str)
+        if norm is None:
+            total_fora_sergipe += 1
+            continue
+
+        lat, lon = norm
+        total_gps_valido += 1
+
+        status_norm = str(r[7] or "").strip()
+        tipo_ativ = str(r[8] or "").strip()
+        dentro_sla = None if r[20] is None else bool(r[20])
+        categoria = classificar_marcador_operacao(
+            status_norm,
+            tipo_ativ,
+            dentro_sla,
+            destacar_fora_sla=destacar_fora_sla,
+        )
+        contagem_categorias[categoria] = contagem_categorias.get(categoria, 0) + 1
+
+        if categorias_filtro and categoria not in categorias_filtro:
+            continue
+
+        data_iso = str(r[2] or "")
+        if data_iso:
+            try:
+                data_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+            except ValueError:
+                data_br = str(r[3] or data_iso)
+        else:
+            data_br = str(r[3] or "")
+
+        if equipe_nome:
+            equipes_set.add(equipe_nome)
+        if data_iso:
+            datas_set.add(data_iso)
+
+        pontos_filtrados.append(
+            {
+                "idx": idx,
+                "id": str(r[0] or f"row_{idx}"),
+                "ciclo": str(r[1] or ""),
+                "data_iso": data_iso,
+                "data": data_br,
+                "inicio_fim": str(r[4] or "").strip(),
+                "ordem_servico": str(r[5] or "").strip(),
+                "status_atividade": str(r[6] or "").strip(),
+                "status_norm": status_norm,
+                "tipo_atividade": tipo_ativ,
+                "descricao_servico": str(r[9] or "").strip(),
+                "motivo_nao_execucao": str(r[10] or "").strip(),
+                "bairro": str(r[11] or "").strip(),
+                "cidade": str(r[12] or "").strip(),
+                "regional": str(r[13] or "").strip(),
+                "codigo_equipe": str(r[14] or "").strip(),
+                "equipe": equipe_nome,
+                "tipo_veiculo": veic_efetivo,
+                "dentro_do_sla": dentro_sla,
+                "categoria": categoria,
+                "categoria_rotulo": obter_rotulo_categoria(categoria),
+                "cor": obter_cor_categoria(categoria),
+                "lat": lat,
+                "lon": lon,
+                "google_maps_url": gerar_link_google_maps(lat, lon),
+            }
+        )
+
+    cobertura_pct = round((total_gps_valido / total_recorte) * 100.0, 1) if total_recorte > 0 else 0.0
+
+    # Ativa Rota Cronológica do Dia automaticamente quando há exatamente 1 equipe e 1 dia
+    rota_dia: dict[str, Any] | None = None
+    equipe_unica_ativa = len(equipes_set) == 1 or (equipes is not None and len(equipes) == 1)
+    dia_unico_ativo = len(datas_set) == 1 or (data_iso_filtro is not None)
+    if pontos_filtrados and equipe_unica_ativa and dia_unico_ativo:
+        rota_dia = construir_rota_cronologica_dia(pontos_filtrados)
+        pontos_filtrados = rota_dia["pontos"]
+
+    return {
+        "encontrado": True,
+        "ciclo_selecionado": ciclo_resolvido or "Todos os ciclos",
+        "ciclos_disponiveis": ciclos_disp,
+        "data_selecionada": data_iso_filtro,
+        "destacar_fora_sla": destacar_fora_sla,
+        "pontos": pontos_filtrados,
+        "resumo": {
+            "total_registros_recorte": total_recorte,
+            "total_com_gps_valido": total_gps_valido,
+            "total_pontos_exibidos": len(pontos_filtrados),
+            "total_sem_gps": total_sem_gps,
+            "total_fora_sergipe": total_fora_sergipe,
+            "cobertura_gps_pct": cobertura_pct,
+            "contagem_categorias": contagem_categorias,
+            "equipes_distintas": len(equipes_set),
+            "datas_distintas": len(datas_set),
+        },
+        "rota_dia": rota_dia,
+        "equipes_no_recorte": sorted(equipes_set),
+        "datas_no_recorte": sorted(datas_set, reverse=True),
     }
