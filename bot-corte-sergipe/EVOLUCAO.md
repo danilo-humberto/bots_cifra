@@ -11,7 +11,7 @@ O **Bot Corte Sergipe** opera como um assistente analítico local para o contrat
 - **Banco analítico local (DuckDB)** em modelo relacional de 3 tabelas (`fechamento`, `equipes`, `servicos_valores`), garantindo consultas instantâneas sem precisar reler planilhas pesadas.
 - **Inteligência Artificial com cálculo determinístico:** o Google Gemini interpreta a pergunta em português e aciona ferramentas Python/SQL locais — a IA nunca faz contas "de cabeça".
 - **Privacidade por arquitetura (LGPD):** as 9 colunas com dados pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA (a IA só enxerga a view analítica `vw_fechamento_enriquecido`).
-- **Interface limpa em 3 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
+- **Interface limpa em 4 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
 
 ---
 
@@ -109,14 +109,14 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 5 — Mapa de Atuação, Rota do Dia & Seleção em Laço *(LGPD-Safe)*
+### Fase 5 — Mapa de Atuação, Rota do Dia & Seleção em Laço *(LGPD-Safe — Concluída)*
 **Objetivo:** Trazer inteligência geoespacial para os coordenadores de campo usando as colunas `coordenada_x`, `coordenada_y`, `data` e `inicio_fim` já presentes no DuckDB (~99,9% de cobertura no ciclo recente), preservando 100% da blindagem LGPD.
 
-- [ ] Criar visão `🗺️ Mapa & Rota do Dia` embutindo componente Leaflet interativo (modos **Canvas/Rápido** para 30k+ pontos, **Clusters** e **Pinos**, com camadas **Escuro**, **Google Ruas** e **Satélite**) alimentado diretamente pelo DuckDB local — sem nunca enviar coordenadas ou endereços para a API da IA.
-- [ ] Implementar normalização automática de coordenadas sem ponto decimal (ex.: `-1071296` → `-10.71296` e `-3731189` → `-37.31189`) com validação de caixa geográfica para Sergipe.
-- [ ] Classificar marcadores por cor voltada à operação de corte: `Suspensão Concluída`, `Religação Concluída`, `Não Concluído / Improdutiva` e `Fora do SLA`.
-- [ ] Implementar **Rota Cronológica do Dia** (ao selecionar 1 equipe e 1 dia, traçar linha tracejada ligando os pontos em ordem cronológica numerada `1 → 2 → 3...` via `inicio_fim`) para auditar deslocamento e eficiência de roteiro.
-- [ ] Implementar **Seleção em Laço (*Lasso*)** à mão livre no mapa para circular regiões críticas (ex.: concentração de OS improdutivas em um bairro) e exportar apenas os pontos circulados em **CSV** ou **PDF Mobile com link clicável do Google Maps** para repasse imediato às equipes em campo.
+- [x] Criar visão `🗺️ Mapa & Rota do Dia` embutindo componente Leaflet interativo (modos **Canvas/Rápido** para 30k+ pontos, **Clusters** e **Pinos**, com camadas **Escuro**, **Google Ruas** e **Satélite**) alimentado diretamente pelo DuckDB local — sem nunca enviar coordenadas ou endereços para a API da IA.
+- [x] Implementar normalização automática de coordenadas sem ponto decimal (ex.: `-1071296` → `-10.71296` e `-3731189` → `-37.31189`) com validação de caixa geográfica para Sergipe.
+- [x] Classificar marcadores por cor voltada à operação de corte: `Suspensão Concluída`, `Religação Concluída`, `Não Concluído / Improdutiva` e `Fora do SLA`.
+- [x] Implementar **Rota Cronológica do Dia** (ao selecionar 1 equipe e 1 dia, traçar linha tracejada ligando os pontos em ordem cronológica numerada `1 → 2 → 3...` via `inicio_fim`) para auditar deslocamento e eficiência de roteiro.
+- [x] Implementar **Seleção em Laço (*Lasso*)** à mão livre no mapa para circular regiões críticas (ex.: concentração de OS improdutivas em um bairro) e exportar apenas os pontos circulados em **CSV** ou **PDF Mobile com link clicável do Google Maps** para repasse imediato às equipes em campo.
 
 ---
 
