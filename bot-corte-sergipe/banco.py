@@ -2722,6 +2722,582 @@ def consultar_ritmo_diario_equipes_banco(
     return retorno
 
 
+def _variacao_percentual(base: float, atual: float) -> float | None:
+    """Calcula variação percentual segura entre `base` e `atual` (retorna None se base == 0 e atual != 0)."""
+    if base == 0:
+        return 0.0 if atual == 0 else None
+    return round(((atual - base) / base) * 100.0, 2)
+
+
+def comparar_ciclos_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    ciclo_base: str | None = None,
+    ciclo_comparado: str | None = None,
+    *,
+    top_n: int = 10,
+    deduplicar_os: bool = True,
+    tipo_veiculo: str | None = None,
+    apenas_equipes_em_ambos_ciclos: bool = True,
+) -> dict[str, Any]:
+    """Compara dois ciclos de fechamento (produção, faturamento, improdutividade e equipes).
+
+    - Se `ciclo_base` e `ciclo_comparado` forem omitidos, compara automaticamente o
+      penúltimo ciclo com o último ciclo (em ordem cronológica).
+    - Identifica quem mais subiu e quem mais caiu em produção (OS) e em faturamento (R$),
+      além da variação da taxa de improdutividade (em pontos percentuais, p.p.) por equipe,
+      por veículo e por motivo de não execução.
+    - Por padrão (`apenas_equipes_em_ambos_ciclos=True`), os rankings de altas e quedas
+      comparam equipes ativas nos dois ciclos (evitando distorção por admissões/saídas),
+      listando separadamente `equipes_novas` e `equipes_ausentes_no_comparado`.
+    """
+    limite = max(1, min(int(top_n), 50))
+
+    veiculo_filtro: str | None = None
+    if tipo_veiculo is not None and str(tipo_veiculo).strip() != "":
+        veic_norm = normalizar_veiculo(tipo_veiculo, fallback="")
+        if veic_norm not in {"Moto", "Carro"}:
+            return {
+                "encontrado": False,
+                "erro": f"Tipo de veículo inválido: '{tipo_veiculo}'. Use 'Moto' ou 'Carro'.",
+            }
+        veiculo_filtro = veic_norm
+
+    with _usar_conexao(fonte, read_only=True) as con:
+        ciclos_ord = ordenar_ciclos(
+            [
+                str(r[0])
+                for r in con.execute(
+                    f"SELECT DISTINCT ciclo FROM {VIEW_ENRIQUECIDA} WHERE ciclo IS NOT NULL"
+                ).fetchall()
+            ]
+        )
+        if len(ciclos_ord) < 2:
+            return {
+                "encontrado": False,
+                "erro": (
+                    "São necessários pelo menos 2 ciclos carregados no banco para realizar "
+                    "uma análise comparativa."
+                ),
+                "ciclos_disponiveis": ciclos_ord,
+            }
+
+        observacoes: list[str] = []
+        base_informado = ciclo_base is not None and str(ciclo_base).strip() != ""
+        comp_informado = ciclo_comparado is not None and str(ciclo_comparado).strip() != ""
+
+        if not base_informado and not comp_informado:
+            nome_base = ciclos_ord[-2]
+            chave_base = normalizar_chave_texto(nome_base)
+            nome_comp = ciclos_ord[-1]
+            chave_comp = normalizar_chave_texto(nome_comp)
+            observacoes.append(
+                f"Comparando automaticamente os dois ciclos mais recentes: {nome_base} → {nome_comp}."
+            )
+        else:
+            if comp_informado:
+                nome_comp, chave_comp, res_comp = _resolver_ciclo_sql(con, str(ciclo_comparado))
+                if nome_comp is None:
+                    return _erro_ciclo_payload(res_comp)
+                if res_comp.get("observacao"):
+                    observacoes.append(f"Ciclo comparado: {res_comp['observacao']}")
+            else:
+                nome_comp, chave_comp = None, ""
+
+            if base_informado:
+                nome_base, chave_base, res_base = _resolver_ciclo_sql(con, str(ciclo_base))
+                if nome_base is None:
+                    return _erro_ciclo_payload(res_base)
+                if res_base.get("observacao"):
+                    observacoes.append(f"Ciclo base: {res_base['observacao']}")
+            else:
+                # Só `ciclo_comparado` foi informado -> usa o ciclo imediatamente anterior
+                idx_comp = ciclos_ord.index(str(nome_comp))
+                if idx_comp == 0:
+                    return {
+                        "encontrado": False,
+                        "erro": (
+                            f"Não há ciclo anterior a '{nome_comp}' para usar como base de comparação. "
+                            "Informe explicitamente `ciclo_base` e `ciclo_comparado`."
+                        ),
+                        "ciclos_disponiveis": ciclos_ord,
+                    }
+                nome_base = ciclos_ord[idx_comp - 1]
+                chave_base = normalizar_chave_texto(nome_base)
+                observacoes.append(
+                    f"Ciclo base inferido automaticamente como imediatamente anterior a {nome_comp}: {nome_base}."
+                )
+
+            if nome_comp is None:
+                # Só `ciclo_base` foi informado -> usa o ciclo imediatamente posterior
+                idx_base = ciclos_ord.index(str(nome_base))
+                if idx_base >= len(ciclos_ord) - 1:
+                    return {
+                        "encontrado": False,
+                        "erro": (
+                            f"Não há ciclo posterior a '{nome_base}' para comparar. "
+                            "Informe explicitamente os dois ciclos desejados."
+                        ),
+                        "ciclos_disponiveis": ciclos_ord,
+                    }
+                nome_comp = ciclos_ord[idx_base + 1]
+                chave_comp = normalizar_chave_texto(nome_comp)
+                observacoes.append(
+                    f"Ciclo comparado inferido automaticamente como imediatamente posterior a {nome_base}: {nome_comp}."
+                )
+
+        if chave_base == chave_comp:
+            return {
+                "encontrado": False,
+                "erro": (
+                    f"Os dois ciclos informados apontam para o mesmo ciclo ('{nome_base}'). "
+                    "Informe dois ciclos distintos para comparação."
+                ),
+                "ciclos_disponiveis": ciclos_ord,
+            }
+
+        tem_tempos_sla = _view_possui_colunas_tempos_sla(con)
+        filtro_veic_sql = " AND tipo_veiculo = ?" if veiculo_filtro else ""
+        params_veic = [veiculo_filtro] if veiculo_filtro else []
+
+        cols_sla_sql = (
+            """
+                ROUND(AVG(duracao_minutos), 2) AS duracao_media_min,
+                ROUND(AVG(deslocamento_minutos), 2) AS deslocamento_medio_min,
+                COUNT(dentro_do_sla) AS avaliados_sla,
+                COALESCE(SUM(CASE WHEN dentro_do_sla THEN 1 ELSE 0 END), 0) AS dentro_sla
+            """
+            if tem_tempos_sla
+            else """
+                CAST(NULL AS DOUBLE) AS duracao_media_min,
+                CAST(NULL AS DOUBLE) AS deslocamento_medio_min,
+                CAST(0 AS BIGINT) AS avaliados_sla,
+                CAST(0 AS BIGINT) AS dentro_sla
+            """
+        )
+
+        # 1. KPIs gerais dos dois ciclos
+        rows_geral = con.execute(
+            f"""
+            SELECT
+                ciclo_norm,
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COALESCE(SUM(CASE WHEN status_norm = 'nao concluido' THEN 1 ELSE 0 END), 0) AS linhas_nao_concluidas,
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN valor_final ELSE 0 END), 0) AS valor_concluido,
+                COALESCE(SUM(CASE WHEN status_norm = 'nao concluido' THEN valor_final ELSE 0 END), 0) AS valor_nao_concluido,
+                COUNT(DISTINCT nome_equipe) AS total_equipes,
+                COUNT(DISTINCT data_atividade) AS dias_operacao,
+                {cols_sla_sql}
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm IN (?, ?){filtro_veic_sql}
+            GROUP BY ciclo_norm
+            """,
+            [
+                STATUS_CONCLUIDO_CHAVE,
+                STATUS_CONCLUIDO_CHAVE,
+                STATUS_CONCLUIDO_CHAVE,
+                chave_base,
+                chave_comp,
+                *params_veic,
+            ],
+        ).fetchall()
+
+        # 2. Comparativo por tipo de veículo
+        rows_veic = con.execute(
+            f"""
+            SELECT
+                tipo_veiculo,
+                ciclo_norm,
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COALESCE(SUM(CASE WHEN status_norm = 'nao concluido' THEN 1 ELSE 0 END), 0) AS linhas_nao_concluidas,
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                COUNT(DISTINCT nome_equipe) AS total_equipes
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm IN (?, ?){filtro_veic_sql}
+            GROUP BY tipo_veiculo, ciclo_norm
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_base, chave_comp, *params_veic],
+        ).fetchall()
+
+        # 3. Comparativo por equipe
+        rows_equipes = con.execute(
+            f"""
+            SELECT
+                nome_equipe,
+                ciclo_norm,
+                COALESCE(MIN(codigo_equipe_norm), '') AS codigo_equipe,
+                MIN(tipo_veiculo) AS tipo_veiculo,
+                COUNT(*) AS total_registros,
+                COALESCE(SUM(CASE WHEN status_norm = ? THEN 1 ELSE 0 END), 0) AS linhas_concluidas,
+                COUNT(DISTINCT CASE WHEN status_norm = ? THEN ordem_servico END) AS os_unicas,
+                COALESCE(SUM(CASE WHEN status_norm = 'nao concluido' THEN 1 ELSE 0 END), 0) AS linhas_nao_concluidas,
+                COALESCE(SUM(valor_final), 0) AS valor_total,
+                COUNT(DISTINCT data_atividade) AS dias_trabalhados
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm IN (?, ?) AND nome_equipe IS NOT NULL{filtro_veic_sql}
+            GROUP BY nome_equipe, ciclo_norm
+            """,
+            [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_base, chave_comp, *params_veic],
+        ).fetchall()
+
+        # 4. Comparativo de motivos de não execução
+        rows_motivos = con.execute(
+            f"""
+            SELECT
+                TRIM(CAST(motivo_nao_execucao_efetivo AS VARCHAR)) AS motivo,
+                ciclo_norm,
+                COUNT(*) AS qtd
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo_norm IN (?, ?)
+              AND motivo_nao_execucao_efetivo IS NOT NULL
+              AND TRIM(CAST(motivo_nao_execucao_efetivo AS VARCHAR)) <> ''{filtro_veic_sql}
+            GROUP BY 1, 2
+            """,
+            [chave_base, chave_comp, *params_veic],
+        ).fetchall()
+
+    def _montar_resumo_ciclo(row: tuple[Any, ...] | None, nome_ciclo: str) -> dict[str, Any]:
+        if row is None:
+            return {
+                "ciclo": nome_ciclo,
+                "total_registros": 0,
+                "os_realizadas": 0,
+                "os_realizadas_unicas": 0,
+                "linhas_concluidas": 0,
+                "linhas_nao_concluidas": 0,
+                "taxa_improdutividade_pct": 0.0,
+                "valor_total": 0.0,
+                "valor_concluido": 0.0,
+                "valor_nao_concluido": 0.0,
+                "ticket_medio_os": 0.0,
+                "total_equipes": 0,
+                "dias_operacao": 0,
+                "duracao_media_minutos": None,
+                "deslocamento_medio_minutos": None,
+                "taxa_dentro_sla_pct": None,
+            }
+        tot_reg = int(row[1])
+        linhas_conc = int(row[2])
+        os_unicas = int(row[3])
+        linhas_nao_conc = int(row[4])
+        valor_tot = round(float(row[5]), 2)
+        valor_conc = round(float(row[6]), 2)
+        valor_nao = round(float(row[7]), 2)
+        tot_eq = int(row[8])
+        dias_op = int(row[9] or 0)
+        dur_med = float(row[10]) if row[10] is not None else None
+        desl_med = float(row[11]) if row[11] is not None else None
+        av_sla = int(row[12] or 0)
+        den_sla = int(row[13] or 0)
+
+        os_real = os_unicas if deduplicar_os else linhas_conc
+        taxa_improd = round((linhas_nao_conc / tot_reg) * 100, 2) if tot_reg > 0 else 0.0
+        ticket_med = round(valor_tot / os_real, 2) if os_real > 0 else 0.0
+        taxa_sla = round((den_sla / av_sla) * 100, 2) if av_sla > 0 else None
+
+        return {
+            "ciclo": nome_ciclo,
+            "total_registros": tot_reg,
+            "os_realizadas": os_real,
+            "os_realizadas_unicas": os_unicas,
+            "linhas_concluidas": linhas_conc,
+            "linhas_nao_concluidas": linhas_nao_conc,
+            "taxa_improdutividade_pct": taxa_improd,
+            "valor_total": valor_tot,
+            "valor_concluido": valor_conc,
+            "valor_nao_concluido": valor_nao,
+            "ticket_medio_os": ticket_med,
+            "total_equipes": tot_eq,
+            "dias_operacao": dias_op,
+            "duracao_media_minutos": dur_med,
+            "deslocamento_medio_minutos": desl_med,
+            "taxa_dentro_sla_pct": taxa_sla,
+        }
+
+    mapa_geral = {str(r[0]): r for r in rows_geral}
+    kpis_base = _montar_resumo_ciclo(mapa_geral.get(chave_base), str(nome_base))
+    kpis_comp = _montar_resumo_ciclo(mapa_geral.get(chave_comp), str(nome_comp))
+
+    delta_sla_pp = (
+        round(kpis_comp["taxa_dentro_sla_pct"] - kpis_base["taxa_dentro_sla_pct"], 2)
+        if kpis_comp["taxa_dentro_sla_pct"] is not None
+        and kpis_base["taxa_dentro_sla_pct"] is not None
+        else None
+    )
+
+    variacao_geral = {
+        "delta_os": kpis_comp["os_realizadas"] - kpis_base["os_realizadas"],
+        "variacao_os_pct": _variacao_percentual(kpis_base["os_realizadas"], kpis_comp["os_realizadas"]),
+        "delta_valor_total": round(kpis_comp["valor_total"] - kpis_base["valor_total"], 2),
+        "variacao_valor_pct": _variacao_percentual(kpis_base["valor_total"], kpis_comp["valor_total"]),
+        "delta_valor_concluido": round(kpis_comp["valor_concluido"] - kpis_base["valor_concluido"], 2),
+        "delta_valor_nao_concluido": round(
+            kpis_comp["valor_nao_concluido"] - kpis_base["valor_nao_concluido"], 2
+        ),
+        "delta_linhas_nao_concluidas": (
+            kpis_comp["linhas_nao_concluidas"] - kpis_base["linhas_nao_concluidas"]
+        ),
+        "variacao_nao_concluidas_pct": _variacao_percentual(
+            kpis_base["linhas_nao_concluidas"], kpis_comp["linhas_nao_concluidas"]
+        ),
+        "delta_taxa_improdutividade_pp": round(
+            kpis_comp["taxa_improdutividade_pct"] - kpis_base["taxa_improdutividade_pct"], 2
+        ),
+        "delta_ticket_medio_os": round(
+            kpis_comp["ticket_medio_os"] - kpis_base["ticket_medio_os"], 2
+        ),
+        "delta_equipes": kpis_comp["total_equipes"] - kpis_base["total_equipes"],
+        "delta_dias_operacao": kpis_comp["dias_operacao"] - kpis_base["dias_operacao"],
+        "delta_taxa_sla_pp": delta_sla_pp,
+    }
+
+    # Monta comparativo por tipo de veículo
+    veic_acc: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows_veic:
+        tv = str(r[0]) if r[0] else VEICULO_PADRAO
+        c_norm = str(r[1])
+        tot_r = int(r[2])
+        lin_c = int(r[3])
+        os_u = int(r[4])
+        nao_c = int(r[5])
+        val_t = round(float(r[6]), 2)
+        tot_e = int(r[7])
+        os_r = os_u if deduplicar_os else lin_c
+        veic_acc.setdefault(tv, {})[c_norm] = {
+            "total_registros": tot_r,
+            "os_realizadas": os_r,
+            "linhas_nao_concluidas": nao_c,
+            "taxa_improdutividade_pct": round((nao_c / tot_r) * 100, 2) if tot_r > 0 else 0.0,
+            "valor_total": val_t,
+            "total_equipes": tot_e,
+        }
+
+    vazio_veic = {
+        "total_registros": 0,
+        "os_realizadas": 0,
+        "linhas_nao_concluidas": 0,
+        "taxa_improdutividade_pct": 0.0,
+        "valor_total": 0.0,
+        "total_equipes": 0,
+    }
+    por_tipo_veiculo = []
+    for tv in sorted(veic_acc.keys()):
+        vb = veic_acc[tv].get(chave_base, vazio_veic)
+        vc = veic_acc[tv].get(chave_comp, vazio_veic)
+        por_tipo_veiculo.append(
+            {
+                "tipo_veiculo": tv,
+                "os_base": vb["os_realizadas"],
+                "os_comparado": vc["os_realizadas"],
+                "delta_os": vc["os_realizadas"] - vb["os_realizadas"],
+                "variacao_os_pct": _variacao_percentual(vb["os_realizadas"], vc["os_realizadas"]),
+                "valor_base": vb["valor_total"],
+                "valor_comparado": vc["valor_total"],
+                "delta_valor": round(vc["valor_total"] - vb["valor_total"], 2),
+                "variacao_valor_pct": _variacao_percentual(vb["valor_total"], vc["valor_total"]),
+                "taxa_improdutividade_base_pct": vb["taxa_improdutividade_pct"],
+                "taxa_improdutividade_comparado_pct": vc["taxa_improdutividade_pct"],
+                "delta_improdutividade_pp": round(
+                    vc["taxa_improdutividade_pct"] - vb["taxa_improdutividade_pct"], 2
+                ),
+                "equipes_base": vb["total_equipes"],
+                "equipes_comparado": vc["total_equipes"],
+            }
+        )
+
+    # Monta comparativo por equipe
+    eq_acc: dict[str, dict[str, Any]] = {}
+    for r in rows_equipes:
+        nome_eq = str(r[0])
+        c_norm = str(r[1])
+        cod_eq = str(r[2])
+        tv = str(r[3]) if r[3] else VEICULO_PADRAO
+        tot_r = int(r[4])
+        lin_c = int(r[5])
+        os_u = int(r[6])
+        nao_c = int(r[7])
+        val_t = round(float(r[8]), 2)
+        dias_t = int(r[9] or 0)
+        os_r = os_u if deduplicar_os else lin_c
+
+        entry = eq_acc.setdefault(
+            nome_eq,
+            {
+                "codigo_equipe": cod_eq,
+                "tipo_veiculo": tv,
+                "ciclos": {},
+            },
+        )
+        if cod_eq and not entry["codigo_equipe"]:
+            entry["codigo_equipe"] = cod_eq
+        # Prevalece tipo_veiculo do ciclo comparado caso haja registro nele
+        if c_norm == chave_comp:
+            entry["tipo_veiculo"] = tv
+
+        entry["ciclos"][c_norm] = {
+            "total_registros": tot_r,
+            "os_realizadas": os_r,
+            "linhas_nao_concluidas": nao_c,
+            "taxa_improdutividade_pct": round((nao_c / tot_r) * 100, 2) if tot_r > 0 else 0.0,
+            "valor_total": val_t,
+            "dias_trabalhados": dias_t,
+            "media_diaria_os": round(os_r / dias_t, 2) if dias_t > 0 else 0.0,
+        }
+
+    vazio_eq = {
+        "total_registros": 0,
+        "os_realizadas": 0,
+        "linhas_nao_concluidas": 0,
+        "taxa_improdutividade_pct": 0.0,
+        "valor_total": 0.0,
+        "dias_trabalhados": 0,
+        "media_diaria_os": 0.0,
+    }
+
+    todas_equipes_comp: list[dict[str, Any]] = []
+    equipes_ambos: list[dict[str, Any]] = []
+    equipes_novas: list[dict[str, Any]] = []
+    equipes_ausentes: list[dict[str, Any]] = []
+
+    for nome_eq, info_eq in eq_acc.items():
+        tem_base = chave_base in info_eq["ciclos"]
+        tem_comp = chave_comp in info_eq["ciclos"]
+        eb = info_eq["ciclos"].get(chave_base, vazio_eq)
+        ec = info_eq["ciclos"].get(chave_comp, vazio_eq)
+
+        if tem_base and tem_comp:
+            status_presenca = "ambos_ciclos"
+        elif tem_comp:
+            status_presenca = "nova_no_ciclo_comparado"
+        else:
+            status_presenca = "ausente_no_ciclo_comparado"
+
+        item_eq = {
+            "equipe": nome_eq,
+            "codigo_equipe": info_eq["codigo_equipe"],
+            "tipo_veiculo": info_eq["tipo_veiculo"],
+            "status_presenca": status_presenca,
+            "os_base": eb["os_realizadas"],
+            "os_comparado": ec["os_realizadas"],
+            "delta_os": ec["os_realizadas"] - eb["os_realizadas"],
+            "variacao_os_pct": _variacao_percentual(eb["os_realizadas"], ec["os_realizadas"]),
+            "valor_base": eb["valor_total"],
+            "valor_comparado": ec["valor_total"],
+            "delta_valor": round(ec["valor_total"] - eb["valor_total"], 2),
+            "variacao_valor_pct": _variacao_percentual(eb["valor_total"], ec["valor_total"]),
+            "total_registros_base": eb["total_registros"],
+            "nao_concluidas_base": eb["linhas_nao_concluidas"],
+            "taxa_improdutividade_base_pct": eb["taxa_improdutividade_pct"],
+            "total_registros_comparado": ec["total_registros"],
+            "nao_concluidas_comparado": ec["linhas_nao_concluidas"],
+            "taxa_improdutividade_comparado_pct": ec["taxa_improdutividade_pct"],
+            "delta_improdutividade_pp": round(
+                ec["taxa_improdutividade_pct"] - eb["taxa_improdutividade_pct"], 2
+            ),
+            "dias_trabalhados_base": eb["dias_trabalhados"],
+            "dias_trabalhados_comparado": ec["dias_trabalhados"],
+            "media_diaria_base": eb["media_diaria_os"],
+            "media_diaria_comparado": ec["media_diaria_os"],
+            "delta_media_diaria": round(ec["media_diaria_os"] - eb["media_diaria_os"], 2),
+        }
+        todas_equipes_comp.append(item_eq)
+        if status_presenca == "ambos_ciclos":
+            equipes_ambos.append(item_eq)
+        elif status_presenca == "nova_no_ciclo_comparado":
+            equipes_novas.append(item_eq)
+        else:
+            equipes_ausentes.append(item_eq)
+
+    base_rankings = equipes_ambos if apenas_equipes_em_ambos_ciclos else todas_equipes_comp
+
+    maiores_altas_producao = sorted(
+        [e for e in base_rankings if e["delta_os"] > 0],
+        key=lambda x: (-x["delta_os"], -x["delta_valor"], x["equipe"]),
+    )[:limite]
+    maiores_quedas_producao = sorted(
+        [e for e in base_rankings if e["delta_os"] < 0],
+        key=lambda x: (x["delta_os"], x["delta_valor"], x["equipe"]),
+    )[:limite]
+    maiores_altas_faturamento = sorted(
+        [e for e in base_rankings if e["delta_valor"] > 0],
+        key=lambda x: (-x["delta_valor"], -x["delta_os"], x["equipe"]),
+    )[:limite]
+    maiores_quedas_faturamento = sorted(
+        [e for e in base_rankings if e["delta_valor"] < 0],
+        key=lambda x: (x["delta_valor"], x["delta_os"], x["equipe"]),
+    )[:limite]
+    maiores_altas_improdutividade = sorted(
+        [e for e in equipes_ambos if e["delta_improdutividade_pp"] > 0],
+        key=lambda x: (-x["delta_improdutividade_pp"], -x["nao_concluidas_comparado"], x["equipe"]),
+    )[:limite]
+    maiores_reducoes_improdutividade = sorted(
+        [e for e in equipes_ambos if e["delta_improdutividade_pp"] < 0],
+        key=lambda x: (x["delta_improdutividade_pp"], x["equipe"]),
+    )[:limite]
+
+    equipes_novas.sort(key=lambda x: (-x["os_comparado"], -x["valor_comparado"], x["equipe"]))
+    equipes_ausentes.sort(key=lambda x: (-x["os_base"], -x["valor_base"], x["equipe"]))
+
+    # Monta comparativo de motivos de não execução
+    motivos_acc: dict[str, dict[str, int]] = {}
+    for r in rows_motivos:
+        mot = str(r[0])
+        c_norm = str(r[1])
+        motivos_acc.setdefault(mot, {})[c_norm] = int(r[2])
+
+    variacao_motivos = []
+    for mot, mapa_m in motivos_acc.items():
+        qb = mapa_m.get(chave_base, 0)
+        qc = mapa_m.get(chave_comp, 0)
+        variacao_motivos.append(
+            {
+                "motivo": mot,
+                "qtd_base": qb,
+                "qtd_comparado": qc,
+                "delta_qtd": qc - qb,
+                "variacao_pct": _variacao_percentual(qb, qc),
+            }
+        )
+    variacao_motivos.sort(key=lambda x: (-abs(x["delta_qtd"]), -x["qtd_comparado"], x["motivo"]))
+
+    retorno: dict[str, Any] = {
+        "encontrado": True,
+        "ciclo_base": str(nome_base),
+        "ciclo_comparado": str(nome_comp),
+        "tipo_veiculo_filtro": veiculo_filtro,
+        "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
+        "apenas_equipes_em_ambos_ciclos": apenas_equipes_em_ambos_ciclos,
+        "resumo_geral": {
+            "base": kpis_base,
+            "comparado": kpis_comp,
+            "variacao": variacao_geral,
+        },
+        "resumo_equipes": {
+            "total_equipes_unicas_periodo": len(todas_equipes_comp),
+            "equipes_em_ambos_ciclos": len(equipes_ambos),
+            "equipes_novas_no_comparado": len(equipes_novas),
+            "equipes_ausentes_no_comparado": len(equipes_ausentes),
+        },
+        "por_tipo_veiculo": por_tipo_veiculo,
+        "maiores_altas_producao": maiores_altas_producao,
+        "maiores_quedas_producao": maiores_quedas_producao,
+        "maiores_altas_faturamento": maiores_altas_faturamento,
+        "maiores_quedas_faturamento": maiores_quedas_faturamento,
+        "maiores_altas_improdutividade": maiores_altas_improdutividade,
+        "maiores_reducoes_improdutividade": maiores_reducoes_improdutividade,
+        "equipes_novas": equipes_novas[:limite],
+        "equipes_ausentes_no_comparado": equipes_ausentes[:limite],
+        "variacao_motivos_nao_execucao": variacao_motivos[:limite],
+    }
+    if observacoes:
+        retorno["observacao_ciclo"] = " | ".join(observacoes)
+    return retorno
+
+
 # -----------------------------------------------------------------------------
 # Text-to-SQL Seguro (Somente Leitura + Whitelist AST + Blindagem LGPD + Timeout)
 # -----------------------------------------------------------------------------
