@@ -929,10 +929,7 @@ def gerar_grafico_dinamico_sql_fte(
     tx = str(titulo_x).strip() if titulo_x and str(titulo_x).strip() else col_x
     ty = str(titulo_y).strip() if titulo_y and str(titulo_y).strip() else col_y
     aviso_trunc = " | ⚠️ resultado limitado" if res_sql.get("truncado") else ""
-    subtitulo = (
-        f"Gráfico dinâmico FTE ({rotulos_tipo[tipo_canon]}) sobre consulta SQL LGPD-safe | "
-        f"{len(dados_finais)} registro(s) | {res_sql.get('duracao_ms', 0)} ms{aviso_trunc}"
-    )
+    subtitulo = f"{len(dados_finais)} registro(s) exibido(s){aviso_trunc}"
 
     spec = EspecificacaoGrafico(
         tipo="dinamico",
@@ -1298,7 +1295,7 @@ def construir_grafico_altair_fte(spec: EspecificacaoGrafico) -> alt.Chart | alt.
             alt.Chart(df_plot)
             .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5, color="#06b6d4")
             .encode(
-                x=alt.X("hora_rotulo:N", sort=ordem_h, title="Hora (DATAHORAFIM)"),
+                x=alt.X("hora_rotulo:N", sort=ordem_h, title="Horário"),
                 y=alt.Y("total_visitas:Q", title="Visitas", scale=escala_y),
                 tooltip=[
                     alt.Tooltip("hora_rotulo:N", title="Hora"),

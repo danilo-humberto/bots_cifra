@@ -240,7 +240,7 @@ def montar_atalhos_executivos_fte(
                 "rotulo": "🔎 1ª vs 3ª Visita e Imóveis",
                 "pergunta": (
                     "Analise a produção e taxa de conversão por fase (1ª vs 3ª Visita) "
-                    "e por situação do imóvel (sit_imovel)."
+                    "e por situação do imóvel."
                 ),
             },
             {
@@ -261,8 +261,8 @@ def montar_atalhos_executivos_fte(
             "pergunta": "Quem bateu e quem não bateu a meta por agente e equipe? Gere também o gráfico de metas.",
         },
         {
-            "rotulo": "🕒 Ritmo por hora (DATAHORAFIM)",
-            "pergunta": "Mostre o ritmo horário de visitas por DATAHORAFIM com um gráfico.",
+            "rotulo": "🕒 Ritmo por hora",
+            "pergunta": "Mostre o ritmo horário de visitas ao longo do dia com um gráfico.",
         },
         {
             "rotulo": "🏙️ Visitas por município",

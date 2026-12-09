@@ -440,12 +440,6 @@ def gerar_pdf_mobile(
                 pdf.set_font("Helvetica", "B", 7.3)
                 pdf.cell(20.0, 5.2, _fmt_int(m["qtd"]), align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
-        # Selo LGPD no rodapé acima do footer
-        pdf.set_xy(6.0, 198.0)
-        pdf.set_font("Helvetica", "I", 6.2)
-        pdf.set_text_color(*_COR_MUTED)
-        pdf.cell(108.0, 4.0, "Relatorio agregado LGPD-safe (zero dados pessoais de moradores).", align="C")
-
         return bytes(pdf.output())
 
     # Modo Múltiplas Equipes: compacto multipágina 120x215mm
@@ -575,7 +569,7 @@ class _PDFA4Paisagem(FPDF):
         self.cell(190.0, 6.0, "RELATORIO EXECUTIVO DE PRODUCAO & METAS - BOT CORTE SERGIPE")
         self.set_font("Helvetica", "", 8.0)
         self.set_text_color(186, 230, 253)
-        self.cell(87.0, 6.0, "Contrato Corte & Religacao | LGPD-Safe", align="R", new_x="LMARGIN", new_y="NEXT")
+        self.cell(87.0, 6.0, "Contrato Corte & Religacao", align="R", new_x="LMARGIN", new_y="NEXT")
 
         self.set_xy(10.0, 11.0)
         self.set_font("Helvetica", "", 8.0)
@@ -626,7 +620,7 @@ def gerar_pdf_a4_paisagem(
         f"{_resumo_filtros_texto(dados_painel, filtros)}  |  "
         f"Metas: Moto {_fmt_int(metas.get('Moto', 500))} / Carro {_fmt_int(metas.get('Carro', 60))}"
     )
-    pdf = _PDFA4Paisagem(subtitulo, f"Bot Corte Sergipe - Emitido em {agora} (DuckDB local)")
+    pdf = _PDFA4Paisagem(subtitulo, f"Bot Corte Sergipe - Emitido em {agora}")
     pdf.alias_nb_pages()
     pdf.add_page()
 

@@ -224,7 +224,7 @@ def gerar_resumo_whatsapp_fte(
             f"⚠️ _Existem {len(fora_lista)} agente(s) fora da lista oficial aguardando vínculo/cadastro._"
         )
 
-    linhas.extend(["", f"_Gerado via Bot Corte Sergipe (FTE & Recadastro) em {agora} • LGPD-safe_"])
+    linhas.extend(["", f"_Gerado em {agora} — FTE & Recadastro_"])
     return "\n".join(linhas)
 
 
@@ -558,16 +558,6 @@ def gerar_pdf_mobile_fte(
                 pdf.set_font("Helvetica", "B", 7.0)
                 pdf.cell(20.0, 4.8, _fmt_int(item["qtd"]), align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
 
-        # Selo LGPD + Capacidade da base (y=196mm)
-        pdf.set_xy(6.0, 196.0)
-        pdf.set_font("Helvetica", "I", 5.8)
-        pdf.set_text_color(*_COR_MUTED)
-        pdf.cell(
-            108.0,
-            3.8,
-            "Relatorio agregado LGPD-safe | Faturamento (R$) e SLA nao constam na base FTE.",
-            align="C",
-        )
         return bytes(pdf.output())
 
     # Modo Múltiplas Equipes: compacto multipágina 120x215mm
@@ -723,7 +713,7 @@ class _PDFA4PaisagemFTE(FPDF):
         self.cell(185.0, 6.0, "RELATORIO DE PRODUCAO & METAS - FTE & RECADASTRO")
         self.set_font("Helvetica", "", 8.0)
         self.set_text_color(167, 243, 208)
-        self.cell(92.0, 6.0, "Contrato FTE & Recadastro | LGPD-Safe", align="R", new_x="LMARGIN", new_y="NEXT")
+        self.cell(92.0, 6.0, "Contrato FTE & Recadastro", align="R", new_x="LMARGIN", new_y="NEXT")
 
         self.set_xy(10.0, 11.0)
         self.set_font("Helvetica", "", 7.8)
@@ -774,7 +764,7 @@ def gerar_pdf_a4_paisagem_fte(
     subtitulo = f"{_resumo_filtros_texto_fte(dados_painel, filtros)}  |  Meta/agente: {_fmt_int(meta_ag)}"
     pdf = _PDFA4PaisagemFTE(
         subtitulo,
-        f"Bot Corte Sergipe (FTE & Recadastro) - Emitido em {agora} (DuckDB local • LGPD-safe)",
+        f"FTE & Recadastro - Emitido em {agora}",
     )
     pdf.alias_nb_pages()
     pdf.add_page()
@@ -954,14 +944,5 @@ def gerar_pdf_a4_paisagem_fte(
         fill=True,
     )
     pdf.ln(3.0)
-
-    pdf.set_font("Helvetica", "I", 6.8)
-    pdf.set_text_color(*_COR_MUTED)
-    pdf.cell(
-        277.0,
-        4.5,
-        "Observacao: Faturamento (R$) e Controle de SLA nao constam na base FTE & Recadastro. Relatorio 100% LGPD-safe.",
-        align="L",
-    )
 
     return bytes(pdf.output())

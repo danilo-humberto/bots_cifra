@@ -576,7 +576,7 @@ def gerar_pdf_mobile_laco(
     ciclo_txt = str(ctx.get("ciclo") or "Todos os ciclos")
     titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - CAMPO")
 
-    pdf = _PDFMobileLaco(f"Bot Corte Sergipe (LGPD-Safe) - {agora}")
+    pdf = _PDFMobileLaco(f"Corte & Religacao - Emitido em {agora}")
     pdf.alias_nb_pages()
     pdf.add_page()
 
@@ -1005,7 +1005,7 @@ def gerar_pdf_mobile_laco_fte(
     periodo_txt = str(ctx.get("periodo") or "Todo o periodo")
     titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - FTE & RECADASTRO")
 
-    pdf = _PDFMobileLaco(f"Bot FTE & Recadastro (LGPD-Safe) - {agora}")
+    pdf = _PDFMobileLaco(f"FTE & Recadastro - Emitido em {agora}")
     pdf.alias_nb_pages()
     pdf.add_page()
 

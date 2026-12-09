@@ -1130,10 +1130,7 @@ def gerar_grafico_dinamico_sql(
     tx = str(titulo_x).strip() if titulo_x and str(titulo_x).strip() else col_x
     ty = str(titulo_y).strip() if titulo_y and str(titulo_y).strip() else col_y
     aviso_trunc = " | ⚠️ resultado limitado" if res_sql.get("truncado") else ""
-    subtitulo = (
-        f"Gráfico dinâmico ({rotulos_tipo[tipo_canon]}) sobre consulta SQL analítica LGPD-safe | "
-        f"{len(dados_finais)} registro(s) | {res_sql.get('duracao_ms', 0)} ms{aviso_trunc}"
-    )
+    subtitulo = f"{len(dados_finais)} registro(s) exibido(s){aviso_trunc}"
 
     spec = EspecificacaoGrafico(
         tipo="dinamico",
