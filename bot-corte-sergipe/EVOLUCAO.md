@@ -11,7 +11,7 @@ O **Bot Corte Sergipe** opera como um assistente analítico local para o contrat
 - **Banco analítico local (DuckDB)** em modelo relacional de 3 tabelas (`fechamento`, `equipes`, `servicos_valores`), garantindo consultas instantâneas sem precisar reler planilhas pesadas.
 - **Inteligência Artificial com cálculo determinístico:** o Google Gemini interpreta a pergunta em português e aciona ferramentas Python/SQL locais — a IA nunca faz contas "de cabeça".
 - **Privacidade por arquitetura (LGPD):** as 9 colunas com dados pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA (a IA só enxerga a view analítica `vw_fechamento_enriquecido`).
-- **Interface limpa em 4 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
+- **Interface limpa em 5 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps), `Auditoria & Monitoramento` (5 detectores automáticos de anomalias em SQL no DuckDB, tabela paginada com Google Maps e Monitoramento Híbrido Ritmo do Ciclo + Tempo Real com *drill-down* direto para a Rota do Dia) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
 
 ---
 
@@ -120,17 +120,17 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 6 — Auditoria de Campo, Anomalias & Monitoramento Híbrido
+### Fase 6 — Auditoria de Campo, Anomalias & Monitoramento Híbrido *(LGPD-Safe — Concluída)*
 **Objetivo:** Detectar automaticamente desvios operacionais de campo via SQL no DuckDB e oferecer acompanhamento de ritmo/ociosidade com *drill-down* direto para o mapa.
 
-- [ ] Criar visão `🛡️ Auditoria & Monitoramento` com detector automático de anomalias no DuckDB:
+- [x] Criar visão `🛡️ Auditoria & Monitoramento` com detector automático de anomalias no DuckDB:
   - **Sem GPS:** registros sem coordenada válida em ciclos com cobertura de GPS.
   - **Coordenada Repetida:** 3+ baixas do mesmo operador na mesma coordenada exata no mesmo dia (indício de baixa em lote fora do local).
   - **Rajada Temporal:** 3+ OS finalizadas no mesmo minuto ou com duração zerada.
   - **Deslocamento Suspeito:** distância incompatível com o intervalo de tempo entre duas OS consecutivas.
   - **Sequência de Improdutivas:** 5+ `Não Concluído` consecutivas do mesmo operador.
-- [ ] Exibir tabela paginada de apontamentos com filtros por tipo de anomalia, busca por OS/equipe e link direto para abrir a coordenada no Google Maps.
-- [ ] Implementar **Monitoramento Híbrido** com semáforo de atenção (Verde / Amarelo / Vermelho) e atalho direto para a **Rota do Dia**:
+- [x] Exibir tabela paginada de apontamentos com filtros por tipo de anomalia, busca por OS/equipe e link direto para abrir a coordenada no Google Maps.
+- [x] Implementar **Monitoramento Híbrido** com semáforo de atenção (Verde / Amarelo / Vermelho) e atalho direto para a **Rota do Dia**:
   - *Modo Tempo Real* (quando carregada extração parcial do dia do TOA): ociosidade desde o último apontamento (`< 15 min`, `15m–1h`, `> 1h / sem registro`) com relógio de referência.
   - *Modo Ritmo do Ciclo* (para base de fechamento): alertas proativos para equipes em risco de não bater a meta no meio do ciclo (projeção baseada em dias trabalhados e média diária).
 
