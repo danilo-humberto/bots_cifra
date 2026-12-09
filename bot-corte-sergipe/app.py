@@ -45,6 +45,7 @@ from banco import (
     banco_existe_e_valido,
     consultar_pendencias_cadastro_banco,
     exportar_consolidado_banco,
+    inicializar_banco_corte,
     listar_equipes_banco,
     listar_servicos_valores_banco,
     obter_metadados_banco,
@@ -88,6 +89,7 @@ from mapa_rota_fte import renderizar_view_mapa_rota_fte
 from painel_config_fte import renderizar_view_painel_fte
 from painel_producao import renderizar_view_producao_metas
 from painel_producao_fte import renderizar_view_producao_metas_fte
+from painel_sync_api import renderizar_aba_sync_api
 
 load_dotenv()
 
@@ -193,10 +195,15 @@ def _selecionar_contrato(contrato_id: str | None) -> None:
             VIEW_CHAT if int(resumo_fte.get("total_visitas", 0)) > 0 else VIEW_PAINEL
         )
     else:
-        st.session_state["view_ativa"] = VIEW_CHAT
+        if not banco_existe_e_valido(perfil.caminho_banco):
+            inicializar_banco_corte(perfil.caminho_banco, popular_cadastros_padrao=True)
         st.session_state["config"] = carregar_config(perfil.caminho_config)
         _recarregar_resumo_banco(perfil.caminho_banco)
         st.session_state["banco_inicializado"] = True
+        resumo_corte = st.session_state.get("resumo_banco") or {}
+        st.session_state["view_ativa"] = (
+            VIEW_CHAT if int(resumo_corte.get("total_linhas", 0)) > 0 else VIEW_PAINEL
+        )
 
 
 def _inicializar_estado() -> None:
@@ -219,11 +226,16 @@ def _inicializar_estado() -> None:
             st.session_state["pergunta_rapida"] = None
         if "exportacao_pronta" not in st.session_state:
             st.session_state["exportacao_pronta"] = None
-        if "view_ativa" not in st.session_state:
-            st.session_state["view_ativa"] = VIEW_CHAT
         if "banco_inicializado" not in st.session_state:
+            if not banco_existe_e_valido(BANCO_PADRAO_PATH):
+                inicializar_banco_corte(BANCO_PADRAO_PATH, popular_cadastros_padrao=True)
             _recarregar_resumo_banco(BANCO_PADRAO_PATH)
             st.session_state["banco_inicializado"] = True
+        if "view_ativa" not in st.session_state:
+            res_corte = st.session_state.get("resumo_banco") or {}
+            st.session_state["view_ativa"] = (
+                VIEW_CHAT if int(res_corte.get("total_linhas", 0)) > 0 else VIEW_PAINEL
+            )
     elif contrato_atual == CONTRATO_FTE:
         if "config_fte" not in st.session_state:
             st.session_state["config_fte"] = carregar_config_fte()
@@ -283,13 +295,21 @@ def _renderizar_tela_selecao_contrato() -> None:
                 if perfil.id == CONTRATO_CORTE:
                     if banco_existe_e_valido(perfil.caminho_banco):
                         res_corte = resumo_banco(perfil.caminho_banco)
-                        st.success(
-                            f"🟢 Base ativa • "
-                            f"{_formatar_inteiro(res_corte['total_linhas'])} registros • "
-                            f"{res_corte['total_ciclos']} ciclo(s)"
-                        )
+                        if int(res_corte.get("total_linhas", 0)) > 0:
+                            st.success(
+                                f"🟢 Base ativa • "
+                                f"{_formatar_inteiro(res_corte['total_linhas'])} registros • "
+                                f"{res_corte['total_ciclos']} ciclo(s)"
+                            )
+                        else:
+                            st.info(
+                                f"📋 Cadastros prontos • "
+                                f"{res_corte.get('total_equipes_cadastradas_sheets', 0)} equipes • "
+                                f"{res_corte.get('total_servicos_valores', 0)} serviços — "
+                                f"aguardando carga de ciclos."
+                            )
                     else:
-                        st.info("🟡 Base ainda não carregada.")
+                        st.info("📋 Cadastros padrão prontos — acesse para carregar os ciclos.")
                 else:
                     if banco_fte_existe_e_valido(perfil.caminho_banco):
                         res_fte = resumo_banco_fte(perfil.caminho_banco)
@@ -845,7 +865,18 @@ def _renderizar_aba_banco(
         with st.container(border=True):
             st.subheader("🔄 Recarregar Base Completa")
             st.caption(
-                "Substitui toda a base atual reimportando a planilha completa de fechamento e equipes."
+                "Substitui toda a base atual reimportando a planilha completa de fechamento "
+                "(e opcionalmente a de equipes; se omitida, mantém os cadastros padrão)."
+            )
+            arq_reconst_bf = st.file_uploader(
+                "Upload da base de fechamento (.xlsx)",
+                type=["xlsx"],
+                key="upload_reconst_bf",
+            )
+            arq_reconst_vi = st.file_uploader(
+                "Upload de equipes — 'Códigos TOA' (.xlsx, opcional)",
+                type=["xlsx"],
+                key="upload_reconst_vi",
             )
             padrao_bf = (
                 str(RAIZ_PROJETO / "base_fechamento.xlsx")
@@ -857,24 +888,35 @@ def _renderizar_aba_banco(
                 if (RAIZ_PROJETO / "Valores__Igua.xlsx").exists()
                 else ""
             )
-            cam_bf = st.text_input("Base de fechamento (.xlsx)", value=padrao_bf, key="reconst_bf")
+            cam_bf = st.text_input("Ou caminho local da base de fechamento (.xlsx)", value=padrao_bf, key="reconst_bf")
             cam_vi = st.text_input(
-                "Planilha de equipes — aba 'Códigos TOA' (.xlsx)",
+                "Ou caminho local de equipes — aba 'Códigos TOA' (.xlsx)",
                 value=padrao_vi,
                 key="reconst_vi",
             )
             if st.button("Recarregar base completa", width="stretch", type="primary"):
-                bf_limpo = cam_bf.strip().strip('"').strip("'")
-                vi_limpo = cam_vi.strip().strip('"').strip("'")
-                if not bf_limpo:
-                    st.warning("Informe o caminho da planilha de fechamento.")
+                fonte_bf: Any = (
+                    BytesIO(arq_reconst_bf.getvalue())
+                    if arq_reconst_bf
+                    else cam_bf.strip().strip('"').strip("'")
+                )
+                fonte_vi: Any = (
+                    BytesIO(arq_reconst_vi.getvalue())
+                    if arq_reconst_vi
+                    else (cam_vi.strip().strip('"').strip("'") or None)
+                )
+                if not fonte_bf:
+                    st.warning("Envie a planilha de fechamento ou informe o caminho local.")
                 else:
                     with st.spinner("Carregando base completa..."):
                         try:
                             info = reconstruir_banco_completo(
-                                bf_limpo,
-                                fonte_equipes=vi_limpo or None,
+                                fonte_bf,
+                                fonte_equipes=fonte_vi,
                                 caminho_banco=BANCO_PADRAO_PATH,
+                                nome_arquivo_fechamento=arq_reconst_bf.name if arq_reconst_bf else None,
+                                nome_arquivo_equipes=arq_reconst_vi.name if arq_reconst_vi else None,
+                                usar_cadastros_padrao_fallback=True,
                             )
                         except Exception as exc:
                             st.error(f"Erro ao recarregar base: {exc}")
@@ -1320,6 +1362,7 @@ def _renderizar_view_painel() -> None:
         "⬇️ Exportação",
         "🎯 Metas & Regras",
         "💰 Preços & Veículos",
+        "🔄 Sincronização & API",
     ]
     if _eh_modo_dev():
         nomes_abas.append("🤖 Inteligência Artificial")
@@ -1333,8 +1376,15 @@ def _renderizar_view_painel() -> None:
         _renderizar_aba_metas()
     with abas[3]:
         _renderizar_aba_precos_e_veiculos(caminho_banco, resumo)
+    with abas[4]:
+        renderizar_aba_sync_api(
+            CONTRATO_CORTE,
+            BANCO_PADRAO_PATH,
+            BANCO_FTE_PADRAO_PATH,
+            on_banco_atualizado=lambda: _recarregar_resumo_banco(BANCO_PADRAO_PATH),
+        )
     if _eh_modo_dev():
-        with abas[4]:
+        with abas[5]:
             _renderizar_aba_ia()
 
 
@@ -1409,6 +1459,14 @@ def main() -> None:
                 config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
                 on_banco_atualizado=_ao_atualizar_fte,
                 renderizar_aba_ia_cb=_renderizar_aba_ia if _eh_modo_dev() else None,
+                renderizar_aba_sync_api_cb=(
+                    lambda: renderizar_aba_sync_api(
+                        CONTRATO_FTE,
+                        BANCO_PADRAO_PATH,
+                        caminho_fte,
+                        on_banco_atualizado=lambda: _ao_atualizar_fte(caminho_fte),
+                    )
+                ),
                 modo_dev=_eh_modo_dev(),
             )
         return

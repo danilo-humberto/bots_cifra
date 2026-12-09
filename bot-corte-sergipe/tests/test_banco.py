@@ -24,6 +24,7 @@ from banco import (
     contar_operadores_banco,
     contar_os_ciclo_banco,
     exportar_consolidado_banco,
+    inicializar_banco_corte,
     listar_ciclos_banco,
     listar_equipes_banco,
     listar_servicos_valores_banco,
@@ -481,3 +482,49 @@ def test_opcao_a_vazio_em_aba_fechada_vira_zero_e_preserva_4_casas_decimais(tmp_
     # E garante que servicos_valores preservou 13.37 (não deixou os dois 0.0 vencerem a moda!)
     sv = listar_servicos_valores_banco(banco)[0]
     assert sv["valor_nao_concluido"] == 13.37
+
+
+def test_inicializar_banco_corte_popula_cadastros_padrao_e_idempotente(tmp_path) -> None:
+    from cadastros_corte_padrao import (
+        EQUIPES_CORTE_PADRAO,
+        SERVICOS_VALORES_CORTE_PADRAO,
+    )
+
+    banco = tmp_path / "corte_cloud_init.duckdb"
+    assert not banco_existe_e_valido(banco)
+
+    info1 = inicializar_banco_corte(banco, popular_cadastros_padrao=True)
+    assert banco_existe_e_valido(banco)
+    assert info1["equipes_inseridas"] == len(EQUIPES_CORTE_PADRAO)
+    assert info1["servicos_inseridos"] == len(SERVICOS_VALORES_CORTE_PADRAO)
+    assert info1["resumo"]["total_linhas"] == 0
+    assert info1["resumo"]["total_equipes_cadastradas_sheets"] == len(EQUIPES_CORTE_PADRAO)
+    assert info1["resumo"]["total_servicos_valores"] == len(SERVICOS_VALORES_CORTE_PADRAO)
+
+    # Segunda chamada deve ser idempotente (não duplica nem sobrescreve cadastros existentes)
+    info2 = inicializar_banco_corte(banco, popular_cadastros_padrao=True)
+    assert info2["equipes_inseridas"] == 0
+    assert info2["servicos_inseridos"] == 0
+    assert len(listar_equipes_banco(banco)) == len(EQUIPES_CORTE_PADRAO)
+    assert len(listar_servicos_valores_banco(banco)) == len(SERVICOS_VALORES_CORTE_PADRAO)
+
+
+def test_reconstruir_banco_com_fallback_preserva_cadastros_padrao(tmp_path) -> None:
+    from cadastros_corte_padrao import (
+        EQUIPES_CORTE_PADRAO,
+        SERVICOS_VALORES_CORTE_PADRAO,
+    )
+
+    fechamento_xlsx, _ = _criar_planilhas_sinteticas_3_tabelas(tmp_path)
+    banco = tmp_path / "corte_fallback.duckdb"
+
+    info = reconstruir_banco_completo(
+        fechamento_xlsx,
+        fonte_equipes=None,
+        caminho_banco=banco,
+        usar_cadastros_padrao_fallback=True,
+    )
+    assert info["total_linhas_fechamento"] == 5
+    assert len(listar_equipes_banco(banco)) == len(EQUIPES_CORTE_PADRAO)
+    assert len(listar_servicos_valores_banco(banco)) >= len(SERVICOS_VALORES_CORTE_PADRAO)
+

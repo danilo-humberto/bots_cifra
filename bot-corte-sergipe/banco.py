@@ -41,6 +41,10 @@ import pandas as pd
 from openpyxl import Workbook
 from python_calamine import CalamineWorkbook
 
+from cadastros_corte_padrao import (
+    EQUIPES_CORTE_PADRAO,
+    SERVICOS_VALORES_CORTE_PADRAO,
+)
 from config import (
     META_CARRO_PADRAO,
     META_MOTO_PADRAO,
@@ -1011,6 +1015,69 @@ def _registrar_carga(
     )
 
 
+def inicializar_banco_corte(
+    caminho_banco: Path | str = BANCO_PADRAO_PATH,
+    *,
+    popular_cadastros_padrao: bool = True,
+) -> dict[str, Any]:
+    """Garante a existência do banco Corte com schema atualizado e cadastros padrão.
+
+    Quando `popular_cadastros_padrao=True` e as tabelas auxiliares `equipes` ou
+    `servicos_valores` estiverem vazias, popula com os cadastros oficiais de
+    `cadastros_corte_padrao.py` (sem nenhum dado de morador, 100% LGPD-safe).
+    """
+    inicio = time.perf_counter()
+    destino = Path(caminho_banco).resolve()
+    destino.parent.mkdir(parents=True, exist_ok=True)
+
+    equipes_inseridas = 0
+    servicos_inseridos = 0
+    with _usar_conexao(destino, read_only=False) as con:
+        migrations = _aplicar_migrations_pendentes(con)
+        if popular_cadastros_padrao:
+            qtd_eq = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_EQUIPES}").fetchall()[0][0])
+            if qtd_eq == 0 and EQUIPES_CORTE_PADRAO:
+                df_eq_padrao = pd.DataFrame(EQUIPES_CORTE_PADRAO)
+                _inserir_equipes(con, df_eq_padrao)
+                equipes_inseridas = len(df_eq_padrao)
+                _registrar_carga(
+                    con,
+                    tabela_destino=TABELA_EQUIPES,
+                    arquivo_origem="cadastros_corte_padrao.py",
+                    aba_origem="padrao",
+                    ciclo_referencia=None,
+                    total_linhas=equipes_inseridas,
+                    duracao_segundos=time.perf_counter() - inicio,
+                )
+
+            qtd_sv = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_SERVICOS}").fetchall()[0][0])
+            if qtd_sv == 0 and SERVICOS_VALORES_CORTE_PADRAO:
+                df_sv_padrao = pd.DataFrame(SERVICOS_VALORES_CORTE_PADRAO)
+                _inserir_servicos(con, df_sv_padrao)
+                servicos_inseridos = len(df_sv_padrao)
+                _registrar_carga(
+                    con,
+                    tabela_destino=TABELA_SERVICOS,
+                    arquivo_origem="cadastros_corte_padrao.py",
+                    aba_origem="padrao",
+                    ciclo_referencia=None,
+                    total_linhas=servicos_inseridos,
+                    duracao_segundos=time.perf_counter() - inicio,
+                )
+
+        con.execute("CHECKPOINT")
+        resumo = resumo_banco(con)
+
+    return {
+        "caminho_banco": str(destino),
+        "migrations_aplicadas": migrations,
+        "equipes_inseridas": equipes_inseridas,
+        "servicos_inseridos": servicos_inseridos,
+        "duracao_segundos": round(time.perf_counter() - inicio, 2),
+        "resumo": resumo,
+    }
+
+
 def reconstruir_banco_completo(
     fonte_fechamento: str | Path | BinaryIO | BytesIO,
     *,
@@ -1020,6 +1087,7 @@ def reconstruir_banco_completo(
     aba_equipes: str = "Códigos TOA",
     nome_arquivo_fechamento: str | None = None,
     nome_arquivo_equipes: str | None = None,
+    usar_cadastros_padrao_fallback: bool = False,
 ) -> dict[str, Any]:
     """Derruba/recria o banco DuckDB do zero usando `001_schema_inicial.sql` com as 3 tabelas."""
     inicio_total = time.perf_counter()
@@ -1055,6 +1123,14 @@ def reconstruir_banco_completo(
         )
         df_equipes, stats_equipes = ler_equipes_codigos_toa(fonte_equipes, aba=aba_equipes)
         dur_eq = time.perf_counter() - t2
+    elif usar_cadastros_padrao_fallback and EQUIPES_CORTE_PADRAO:
+        df_equipes = pd.DataFrame(EQUIPES_CORTE_PADRAO)
+        origem_eq_nome = "cadastros_corte_padrao.py"
+        stats_equipes = {
+            "total_equipes_validas": len(df_equipes),
+            "ignoradas_sem_codigo": 0,
+            "duplicadas_substituidas": 0,
+        }
 
     # 4. Grava atomicamente em arquivo temporário e troca com os.replace
     destino = Path(caminho_banco).resolve()
@@ -1071,7 +1147,11 @@ def reconstruir_banco_completo(
         try:
             _aplicar_migrations_pendentes(con)
             _inserir_equipes(con, df_equipes)
-            _inserir_servicos(con, df_servicos)
+            if usar_cadastros_padrao_fallback and SERVICOS_VALORES_CORTE_PADRAO:
+                _inserir_servicos(con, pd.DataFrame(SERVICOS_VALORES_CORTE_PADRAO))
+                _inserir_servicos(con, df_servicos, ignorar_existentes=True)
+            else:
+                _inserir_servicos(con, df_servicos)
             _inserir_fechamento(con, df_fechamento)
 
             _registrar_carga(
