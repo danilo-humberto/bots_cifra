@@ -6,12 +6,15 @@ Documento executivo e técnico que resume **o que o sistema já faz hoje** e o *
 
 ## 1. Estado Atual (Resumo Executivo)
 
-O **Bot Corte Sergipe** opera como um assistente analítico local para o contrato de corte e religação, combinando:
+O **Bot Corte Sergipe** opera como uma plataforma analítica multi-contrato local em Sergipe (**⚡ Corte & Religação** e **📋 FTE & Recadastro**), combinando:
 
-- **Banco analítico local (DuckDB)** em modelo relacional de 3 tabelas (`fechamento`, `equipes`, `servicos_valores`), garantindo consultas instantâneas sem precisar reler planilhas pesadas.
+- **Arquitetura Multi-Contrato com Isolamento Físico (`contratos.py`):** escolha inicial de contrato na entrada e troca rápida na barra lateral, com bancos DuckDB separados (`producao_corte.duckdb` vs. `producao_fte_recadastro.duckdb`), configurações isoladas (`config.json` vs. `config_fte.json`) e matriz de capacidades da base para avisos amigáveis quando uma métrica não se aplica ao contrato ativo.
+- **Banco analítico local (DuckDB):**
+  - *Corte & Religação:* modelo relacional de 3 tabelas (`fechamento`, `equipes`, `servicos_valores`).
+  - *FTE & Recadastro (`banco_fte.py` + `migrations/fte/001_schema_fte.sql`):* schema isolado com `agentes_fte` (108 agentes, 23 equipes, 3 regionais e 5 aliases oficiais), `agentes_fte_aliases`, `arquivos_carga_fte` e `visitas_fte`, com leitura Multi-CSV (`;` UTF-8/ISO-8859-1) e Excel, coalescência dos 3 blocos de formulário, classificação fiel ao HTML e deduplicação idempotente por `NRVISITA`.
 - **Inteligência Artificial com cálculo determinístico:** o Google Gemini interpreta a pergunta em português e aciona ferramentas Python/SQL locais — a IA nunca faz contas "de cabeça".
-- **Privacidade por arquitetura (LGPD):** as 9 colunas com dados pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA (a IA só enxerga a view analítica `vw_fechamento_enriquecido`).
-- **Interface limpa em 5 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps), `Auditoria & Monitoramento` (5 detectores automáticos de anomalias em SQL no DuckDB, tabela paginada com Google Maps e Monitoramento Híbrido Ritmo do Ciclo + Tempo Real com *drill-down* direto para a Rota do Dia) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos e IA).
+- **Privacidade por arquitetura (LGPD):** colunas pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA nem para exportações LGPD-safe (`vw_fechamento_enriquecido` no Corte e `vw_visitas_fte_enriquecida` / `vw_agentes_fte_fora_lista` no FTE).
+- **Interface limpa em 5 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, PDF Mobile/A4 e cadastro rápido de equipes), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps), `Auditoria & Monitoramento` (5 detectores automáticos de anomalias em SQL no DuckDB, tabela paginada com Google Maps e Monitoramento Híbrido Ritmo do Ciclo + Tempo Real com *drill-down* direto para a Rota do Dia) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos, agentes/aliases FTE e IA).
 
 ---
 
@@ -136,7 +139,53 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 7 — Governança, Novos Canais & Escala de Arquitetura *(Pós-MVP)*
+### Fase 7 — Arquitetura Multi-Contrato, Seletor Inicial & Motor de Dados FTE/Recadastro *(Concluída)*
+**Objetivo:** Evoluir o sistema para suportar múltiplos contratos com isolamento físico de dados (preservando 100% do contrato de Corte & Religação sem risco de regressão), oferecer escolha de contrato logo no acesso, instituir a matriz de capacidades da base (para informar de forma amigável quando um campo não existir na base) e estruturar o banco DuckDB + carga Multi-CSV/Excel do contrato **FTE & Recadastro (Se Liga)**.
+
+- [x] Criar catálogo central de perfis de contrato (`contratos.py` — *Contract Registry*) definindo por contrato: nome, ícone, descrição, banco DuckDB isolado (`producao_corte.duckdb` vs. `producao_fte_recadastro.duckdb`), configuração dedicada (`config.json` vs. `config_fte.json`) e **matriz de capacidades da base** (`tem_faturamento`, `tem_sla`, `tem_duracao`, `tem_veiculo`, `tem_ciclo_explicito`, `tem_gps`, `tem_conversao_vendas`), com mensagens amigáveis padronizadas sempre que uma métrica não constar na base carregada.
+- [x] Adicionar **tela inicial de seleção de contrato** no `app.py` (cartões visuais para acessar **Corte & Religação** ou **FTE & Recadastro**, além de seletor rápido na barra lateral com limpeza automática de sessão/filtros ao trocar de contrato), mantendo o fluxo, banco e testes do Corte 100% intactos.
+- [x] Criar schema DuckDB dedicado para FTE & Recadastro (`migrations/fte/001_schema_fte.sql`) com as tabelas `agentes_fte` (pré-populada com os 108 agentes, 23 equipes, 3 regionais e *aliases* oficiais do `PAINEL FTE - ATUALIZADO METRO.html`), `visitas_fte` (espelho local completo) e `arquivos_carga_fte`, além das views **100% LGPD-safe** (`vw_visitas_fte_enriquecida` e `vw_agentes_fte_fora_lista`) bloqueando CPF/CNPJ (`moradorCpfCnpj_Sl_rec`), nome/pais/nascimento/telefone/e-mail de moradores, endereços, hidrômetros, `LIGACAO`, coordenadas e observações livres.
+- [x] Implementar o motor de ingestão e gestão de dados em `banco_fte.py`: leitura Multi-CSV (`;`, auto-detecção UTF-8/ISO-8859-1) e Excel (`.xlsx`/`.xls`), **coalescência automática** dos 3 blocos de formulário empilhados (`municipio`/`cmrClas_municipio`/`municipio_Sl_rec`, `bairro`, `sitImovel`, `tipoApontamento`), **classificação 100% idêntica ao HTML** (`VENDAS` para `SE LIGA - RECADASTRO`, `AUSENTE`, `RECUSA`, `FRAUDE`, `OUTROS` — preservando `tipo_apontamento` detalhado para análises), carga incremental idempotente com deduplicação por `NRVISITA` e CRUD de agentes/*aliases*.
+- [x] Adaptar a visão `⚙️ Painel & Configurações` para o contrato FTE & Recadastro: upload de 1 ou vários CSVs/Excels (modo acumular ou substituir), botão de remover duplicados por `NRVISITA`, gerenciamento/importação/exportação JSON de agentes e *aliases*, meta editável por agente, exportação consolidada LGPD-safe e configuração de IA.
+- [x] Criar bateria de testes automatizados (`tests/test_fase7_multicontrato_banco_fte.py`) validando isolamento entre contratos, regressão zero do Corte, fidelidade matemática 100% ao HTML na classificação, coalescência de campos, deduplicação por `NRVISITA` e blindagem LGPD.
+
+---
+
+### Fase 8 — Chatbot Analítico, Text-to-SQL Seguro & Gráficos para FTE & Recadastro *(Planejada)*
+**Objetivo:** Levar toda a experiência analítica e visual da visão `💬 Chatbot Analítico` para o contrato FTE & Recadastro, garantindo cálculo determinístico no DuckDB, privacidade LGPD e respostas transparentes e amigáveis quando o usuário perguntar por informações que não existem na base (ex.: Faturamento R$ ou SLA).
+
+- [ ] Implementar ferramentas analíticas determinísticas em `banco_fte.py` para o chat: resumo da base/períodos, contagem de agentes/equipes/regionais, produção pelas 5 categorias oficiais (`Vendas`, `Ausente`, `Recusa`, `Fraude`, `Outros`) com **Taxa de Conversão %**, detalhamento por `tipo_apontamento`/`FASE` (`1°`/`3° Visita`)/`sitImovel`/`matricula`/`possuiHidrometro`/`sp_AlvoSupressao`, avaliação de metas por agente/equipe, ritmo diário/horário, comparativo entre datas/períodos e rankings por regional/equipe/agente/município.
+- [ ] Implementar **Text-to-SQL seguro (`consultar_sql_analitico_fte`)** em conexão DuckDB somente leitura (`read_only=True`), com validação pela AST nativa, `LIMIT` automático, *timeout* e lista branca estrita (`vw_visitas_fte_enriquecida`, `agentes_fte`, `vw_agentes_fte_fora_lista`), exibindo a consulta SQL auditável em bloco expansível no chat.
+- [ ] Implementar visualizações interativas do domínio FTE (`graficos_fte.py` reutilizando o motor Altair): panorama de metas por agente/equipe, distribuição das 5 categorias e conversão %, evolução por dia/hora, ranking de equipes/regionais, recortes por município/fase/apontamento detalhado e **gráficos dinâmicos sob demanda via SQL**.
+- [ ] Adaptar `agente.py` com roteamento por contrato: carregar ferramentas, atalhos executivos e *system prompt* específicos do FTE & Recadastro, instruindo o agente a **informar de forma clara e amigável sempre que uma informação solicitada (como Faturamento em R$, SLA, duração individual ou tipo de veículo) não constar na base deste contrato**, sugerindo os indicadores equivalentes disponíveis.
+- [ ] Criar bateria de testes automatizados (`tests/test_fase8_agente_graficos_fte.py`) cobrindo ferramentas determinísticas, bloqueios de segurança/LGPD no Text-to-SQL, gráficos prontos/dinâmicos e tratamento amigável de métricas ausentes na base.
+
+---
+
+### Fase 9 — Painel de Produção, Metas & Relatórios Mobile/A4 para FTE & Recadastro *(Planejada)*
+**Objetivo:** Entregar a visão `📊 Produção & Metas` completa para o contrato FTE & Recadastro com fidelidade exata aos números e fluxos do `PAINEL FTE - ATUALIZADO METRO.html`, integrada ao DuckDB local e com avisos amigáveis para métricas ausentes na base.
+
+- [ ] Criar visão `📊 Produção & Metas` dedicada ao contrato FTE & Recadastro (`painel_producao_fte.py`) com filtros combinados em tempo real: **Período (Data Início / Data Fim)**, **Arquivo carregado**, **Regional** (`Sul`, `Norte`, `Metropolitana`), **Múltiplas Equipes**, **Classificação** (`Vendas`, `Ausente`, `Recusa`, `Fraude`, `Outros`), **Município**, **Busca de Agente** e opção **"Ocultar zerados"**.
+- [ ] Exibir os **6 cartões KPI executivos clicáveis** alinhados ao HTML (**Total**, **Vendas / Se Liga - Recadastro + Conversão %**, **Ausente**, **Recusa**, **Fraude** e **Outros**), com indicação discreta e amigável de que Faturamento (R$) e SLA não constam na base deste contrato.
+- [ ] Montar tabela hierárquica **Regional → Equipe → Agente** com ordenação por qualquer coluna (`Nome`, `Vendas`, `Ausente`, `Recusa`, `Fraude`, `Outros`, `Conv.%`, `Total`), barra visual de progresso contra a **meta editável por agente** (e meta proporcional automática por equipe) e municípios de atuação unificados por coalescência.
+- [ ] Implementar alerta proativo no topo para **Agentes Fora da Lista** (`vw_agentes_fte_fora_lista`) com ações diretas na interface (idêntico ao HTML): **Vincular como Alias** a um agente existente ou **Cadastrar Novo Agente** (Regional + Equipe), persistindo imediatamente no DuckDB e recalculando os números na hora.
+- [ ] Implementar exportação operacional completa (`relatorios_painel_fte.py`): botão **"Copiar Resumo WhatsApp"** (1 clique), **CSV de produção**, **PDF Mobile** (`120x215mm`, página única quando 1 equipe está selecionada) e **PDF A4 Paisagem**.
+- [ ] Criar bateria de testes automatizados (`tests/test_fase9_painel_producao_fte.py`) validando filtros, KPIs, hierarquia, cadastro/alias rápido e geração de resumos WhatsApp, CSV e PDFs.
+
+---
+
+### Fase 10 — Mapa de Atuação, Rota do Dia, Auditoria & Monitoramento Tempo Real para FTE & Recadastro *(LGPD-Safe — Planejada)*
+**Objetivo:** Levar as visões `🗺️ Mapa & Rota do Dia` e `🛡️ Auditoria & Monitoramento` ao contrato FTE & Recadastro, aproveitando a cobertura de GPS e a precisão em segundos de `DATAHORAFIM` com total blindagem LGPD e validação de regressão completa em todos os contratos.
+
+- [ ] Integrar `🗺️ Mapa & Rota do Dia` para FTE & Recadastro (`mapa_rota_fte.py` reutilizando o componente Leaflet local e `geo.py`) com modos **Canvas/Clusters/Pinos**, camadas **Escuro / Google Ruas / Satélite** e paleta de cores idêntica ao HTML: **Verde** (`Vendas / Se Liga - Recadastro`), **Laranja** (`Ausente`), **Vermelho** (`Recusa`), **Roxo** (`Fraude`) e **Azul** (`Outros`).
+- [ ] Implementar **Rota Cronológica do Dia (`1 → N`)** ordenada pelo carimbo exato (`HH:MM:SS`) de `DATAHORAFIM` com cálculo de distância (Haversine) e **Seleção em Laço (*Lasso*)** exportando apenas campos operacionais LGPD-safe em **CSV** e **PDF Mobile com link clicável do Google Maps**.
+- [ ] Implementar o motor de **Auditoria de Campo (`auditoria_fte.py`)** no DuckDB local com os detectores compatíveis com a base: **Sem GPS**, **Coordenada Repetida** (`3+` baixas no mesmo ponto/dia), **Rajada Temporal** (`3+` apontamentos no mesmo minuto via `DATAHORAFIM`), **Deslocamento Suspeito** (distância Haversine incompatível com o intervalo em segundos) e **Sequência de Improdutivas** (`5+` `Ausente`/`Recusa` consecutivas) — informando de forma amigável que checagens baseadas em `duração` individual ou `SLA` não constam nesta base.
+- [ ] Implementar **Monitoramento em Tempo Real & Ritmo** na visão `🛡️ Auditoria & Monitoramento` para FTE & Recadastro: tabela dos agentes cadastrados com **relógio de referência configurável**, semáforo de ociosidade (**Verde `< 15 min`**, **Amarelo `15m–1h`**, **Vermelho `> 1h` / Sem registro**), filtros por Regional/Equipe/Status/Classificação, exportação Excel/área de transferência e ***drill-down* em 1 clique** para a **Rota do Dia no Mapa** e para a tabela paginada de apontamentos com Google Maps.
+- [ ] Criar bateria de testes automatizados (`tests/test_fase10_mapa_auditoria_fte.py`) e executar toda a suíte de regressão do projeto (`pytest`) garantindo 100% de aprovação conjunta em **Corte & Religação** e **FTE & Recadastro**.
+
+---
+
+### Fase 11 — Governança, Novos Canais & Escala de Arquitetura *(Pós-MVP)*
 **Objetivo:** Evoluir de ferramenta de operação local para plataforma corporativa multiusuário caso a adoção pela coordenação e diretoria demande acesso simultâneo via PC e celular.
 
 - [ ] Exportação de **Resumo Executivo de Fechamento** (relatório pronto em Markdown/PDF com KPIs, metas, faturamento, comparativo entre ciclos e principais ofensores).

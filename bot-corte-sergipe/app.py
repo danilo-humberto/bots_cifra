@@ -56,7 +56,21 @@ from config import (
     MODO_CONTAGEM_UNICA,
     VEICULO_PADRAO,
     carregar_config,
+    carregar_config_fte,
     salvar_config,
+)
+from banco_fte import (
+    BANCO_FTE_PADRAO_PATH,
+    banco_fte_existe_e_valido,
+    inicializar_banco_fte,
+    resumo_banco_fte,
+)
+from contratos import (
+    CONTRATO_CORTE,
+    CONTRATO_FTE,
+    listar_contratos,
+    obter_contrato,
+    resumo_capacidades_para_ui,
 )
 from graficos import (
     EspecificacaoGrafico,
@@ -65,6 +79,7 @@ from graficos import (
 )
 from auditoria_monitoramento import renderizar_view_auditoria_monitoramento
 from mapa_rota import renderizar_view_mapa_rota
+from painel_config_fte import renderizar_view_painel_fte
 from painel_producao import renderizar_view_producao_metas
 
 load_dotenv()
@@ -108,26 +123,105 @@ def _recarregar_resumo_banco(caminho_banco: Path) -> None:
         st.session_state["banco_ativo"] = None
 
 
-def _inicializar_estado() -> None:
-    if "config" not in st.session_state:
-        st.session_state["config"] = carregar_config()
-    if "mensagens" not in st.session_state:
-        st.session_state["mensagens"] = []
-    if "interaction_id" not in st.session_state:
-        st.session_state["interaction_id"] = None
-    if "pergunta_rapida" not in st.session_state:
-        st.session_state["pergunta_rapida"] = None
-    if "exportacao_pronta" not in st.session_state:
-        st.session_state["exportacao_pronta"] = None
-    if "view_ativa" not in st.session_state:
+def _recarregar_resumo_banco_fte(caminho_banco: Path) -> None:
+    """Atualiza resumo e status do banco isolado FTE & Recadastro na sessão."""
+    st.session_state["exportacao_fte_pronta"] = None
+    if banco_fte_existe_e_valido(caminho_banco):
+        st.session_state["resumo_banco_fte"] = resumo_banco_fte(caminho_banco)
+        st.session_state["banco_fte_ativo"] = str(caminho_banco)
+    else:
+        st.session_state["resumo_banco_fte"] = None
+        st.session_state["banco_fte_ativo"] = None
+
+
+_PREFIXOS_CHAVES_CONTRATO: tuple[str, ...] = ("mapa_", "aud_", "mon_", "prod_", "fte_")
+_CHAVES_EXATAS_CONTRATO: tuple[str, ...] = (
+    "config",
+    "config_fte",
+    "mensagens",
+    "interaction_id",
+    "pergunta_rapida",
+    "exportacao_pronta",
+    "exportacao_fte_pronta",
+    "resumo_banco",
+    "metadados_banco",
+    "pendencias_banco",
+    "banco_ativo",
+    "banco_inicializado",
+    "resumo_banco_fte",
+    "banco_fte_ativo",
+    "nav_view_radio",
+    "proxima_view_ativa",
+    "seletor_contrato_sidebar",
+)
+
+
+def _limpar_estado_contrato() -> None:
+    """Limpa filtros, caches de sessão e contexto de IA ao trocar de contrato."""
+    for chave in list(st.session_state.keys()):
+        if chave in _CHAVES_EXATAS_CONTRATO or chave.startswith(_PREFIXOS_CHAVES_CONTRATO):
+            st.session_state.pop(chave, None)
+
+
+def _selecionar_contrato(contrato_id: str | None) -> None:
+    """Ativa o contrato escolhido (ou volta à tela inicial quando None) limpando o estado anterior."""
+    _limpar_estado_contrato()
+    if contrato_id is None:
+        st.session_state["contrato_ativo"] = None
         st.session_state["view_ativa"] = VIEW_CHAT
+        return
+
+    perfil = obter_contrato(contrato_id)
+    st.session_state["contrato_ativo"] = perfil.id
+    if perfil.id == CONTRATO_FTE:
+        st.session_state["view_ativa"] = VIEW_PAINEL
+        if not banco_fte_existe_e_valido(perfil.caminho_banco):
+            inicializar_banco_fte(perfil.caminho_banco, popular_agentes_padrao=True)
+        st.session_state["config_fte"] = carregar_config_fte(perfil.caminho_config)
+        _recarregar_resumo_banco_fte(perfil.caminho_banco)
+    else:
+        st.session_state["view_ativa"] = VIEW_CHAT
+        st.session_state["config"] = carregar_config(perfil.caminho_config)
+        _recarregar_resumo_banco(perfil.caminho_banco)
+        st.session_state["banco_inicializado"] = True
+
+
+def _inicializar_estado() -> None:
+    if "contrato_ativo" not in st.session_state:
+        st.session_state["contrato_ativo"] = None
     if "chave_api_sessao" not in st.session_state:
         st.session_state["chave_api_sessao"] = ""
     if "modelo_escolhido" not in st.session_state:
         st.session_state["modelo_escolhido"] = (os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
-    if "banco_inicializado" not in st.session_state:
-        _recarregar_resumo_banco(BANCO_PADRAO_PATH)
-        st.session_state["banco_inicializado"] = True
+
+    contrato_atual = st.session_state.get("contrato_ativo")
+    if contrato_atual == CONTRATO_CORTE:
+        if "config" not in st.session_state:
+            st.session_state["config"] = carregar_config()
+        if "mensagens" not in st.session_state:
+            st.session_state["mensagens"] = []
+        if "interaction_id" not in st.session_state:
+            st.session_state["interaction_id"] = None
+        if "pergunta_rapida" not in st.session_state:
+            st.session_state["pergunta_rapida"] = None
+        if "exportacao_pronta" not in st.session_state:
+            st.session_state["exportacao_pronta"] = None
+        if "view_ativa" not in st.session_state:
+            st.session_state["view_ativa"] = VIEW_CHAT
+        if "banco_inicializado" not in st.session_state:
+            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+            st.session_state["banco_inicializado"] = True
+    elif contrato_atual == CONTRATO_FTE:
+        if "config_fte" not in st.session_state:
+            st.session_state["config_fte"] = carregar_config_fte()
+        if "exportacao_fte_pronta" not in st.session_state:
+            st.session_state["exportacao_fte_pronta"] = None
+        if "view_ativa" not in st.session_state:
+            st.session_state["view_ativa"] = VIEW_PAINEL
+        if "resumo_banco_fte" not in st.session_state:
+            if not banco_fte_existe_e_valido(BANCO_FTE_PADRAO_PATH):
+                inicializar_banco_fte(BANCO_FTE_PADRAO_PATH, popular_agentes_padrao=True)
+            _recarregar_resumo_banco_fte(BANCO_FTE_PADRAO_PATH)
 
 
 def _resetar_contexto_ia() -> None:
@@ -142,15 +236,88 @@ def _obter_chave_api() -> str:
 
 
 # -----------------------------------------------------------------------------
-# Sidebar minimalista (2 views + status compacto)
+# Tela inicial de seleção de contrato + Sidebar multi-contrato
 # -----------------------------------------------------------------------------
-def _renderizar_sidebar() -> str:
-    resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
-    metadados: dict[str, Any] | None = st.session_state["metadados_banco"]
+def _renderizar_tela_selecao_contrato() -> None:
+    st.title("⚡ Central Analítica Operacional — Sergipe")
+    st.markdown(
+        "Escolha o contrato que deseja acessar. Cada contrato possui **banco DuckDB**, "
+        "**configurações** e **regras operacionais totalmente isoladas** com proteção estrita de **LGPD**."
+    )
+    st.divider()
+
+    perfis = listar_contratos()
+    colunas = st.columns(len(perfis))
+
+    for col, perfil in zip(colunas, perfis):
+        with col:
+            with st.container(border=True):
+                st.subheader(f"{perfil.icone} {perfil.nome}")
+                st.write(perfil.descricao)
+
+                if perfil.id == CONTRATO_CORTE:
+                    if banco_existe_e_valido(perfil.caminho_banco):
+                        res_corte = resumo_banco(perfil.caminho_banco)
+                        st.success(
+                            f"🟢 Banco local ativo (`{perfil.caminho_banco.name}`) • "
+                            f"{_formatar_inteiro(res_corte['total_linhas'])} linhas • "
+                            f"{res_corte['total_ciclos']} ciclo(s)"
+                        )
+                    else:
+                        st.info(f"🟡 Banco `{perfil.caminho_banco.name}` pronto para construção.")
+                else:
+                    if banco_fte_existe_e_valido(perfil.caminho_banco):
+                        res_fte = resumo_banco_fte(perfil.caminho_banco)
+                        st.success(
+                            f"🟢 Banco local ativo (`{perfil.caminho_banco.name}`) • "
+                            f"{_formatar_inteiro(res_fte['total_visitas'])} visita(s) • "
+                            f"{res_fte['total_agentes_cadastrados']} agente(s)"
+                        )
+                    else:
+                        st.info(
+                            f"📋 Banco isolado `{perfil.caminho_banco.name}` será inicializado "
+                            "automaticamente com os 108 agentes padrão."
+                        )
+
+                with st.expander("Ver capacidades e indicadores da base", expanded=False):
+                    for cap in resumo_capacidades_para_ui(perfil):
+                        icone_cap = "✅" if cap["disponivel"] else "⚪"
+                        st.markdown(f"- {icone_cap} **{cap['rotulo']}**")
+
+                if st.button(
+                    f"Acessar {perfil.nome}",
+                    type="primary",
+                    width="stretch",
+                    key=f"btn_acessar_{perfil.id}",
+                ):
+                    _selecionar_contrato(perfil.id)
+                    st.rerun()
+
+
+def _renderizar_sidebar(contrato_id: str) -> str:
+    perfil = obter_contrato(contrato_id)
 
     with st.sidebar:
-        st.title("⚡ Bot Corte Sergipe")
-        st.caption("Corte & Religação • DuckDB + Gemini")
+        st.title(f"{perfil.icone} {perfil.nome}")
+        st.caption(perfil.subtitulo_sidebar)
+
+        perfis = listar_contratos()
+        ids_contratos = [p.id for p in perfis]
+        nomes_contratos = {p.id: f"{p.icone} {p.nome}" for p in perfis}
+        contrato_sel = st.selectbox(
+            "Contrato ativo",
+            options=ids_contratos,
+            index=ids_contratos.index(contrato_id),
+            format_func=lambda cid: nomes_contratos[cid],
+            key="seletor_contrato_sidebar",
+        )
+        if contrato_sel != contrato_id:
+            _selecionar_contrato(contrato_sel)
+            st.rerun()
+
+        if st.button("🏠 Trocar contrato (Início)", width="stretch", key="btn_voltar_inicio_contratos"):
+            _selecionar_contrato(None)
+            st.rerun()
 
         st.divider()
 
@@ -183,20 +350,33 @@ def _renderizar_sidebar() -> str:
 
         st.divider()
 
-        if resumo is not None and metadados is not None:
-            st.caption(
-                f"🟢 **Banco conectado** (`{metadados['tamanho_banco_mb']} MB`)  \n"
-                f"{_formatar_inteiro(resumo['total_linhas'])} linhas • "
-                f"{resumo['total_ciclos']} ciclo(s)"
-            )
-        else:
-            st.caption("🟡 **Banco não construído**  \nAbra *Painel & Configurações*.")
+        if contrato_id == CONTRATO_CORTE:
+            resumo: dict[str, Any] | None = st.session_state.get("resumo_banco")
+            metadados: dict[str, Any] | None = st.session_state.get("metadados_banco")
+            if resumo is not None and metadados is not None:
+                st.caption(
+                    f"🟢 **Banco conectado** (`{metadados['tamanho_banco_mb']} MB`)  \n"
+                    f"{_formatar_inteiro(resumo['total_linhas'])} linhas • "
+                    f"{resumo['total_ciclos']} ciclo(s)"
+                )
+            else:
+                st.caption("🟡 **Banco não construído**  \nAbra *Painel & Configurações*.")
 
-        if view_escolhida == VIEW_CHAT and st.session_state["mensagens"]:
-            if st.button("🗑️ Nova conversa", width="stretch"):
-                st.session_state["mensagens"] = []
-                _resetar_contexto_ia()
-                st.rerun()
+            if view_escolhida == VIEW_CHAT and st.session_state.get("mensagens"):
+                if st.button("🗑️ Nova conversa", width="stretch"):
+                    st.session_state["mensagens"] = []
+                    _resetar_contexto_ia()
+                    st.rerun()
+        else:
+            resumo_fte: dict[str, Any] | None = st.session_state.get("resumo_banco_fte")
+            if resumo_fte is not None:
+                st.caption(
+                    f"🟢 **Banco FTE conectado** (`{resumo_fte['tamanho_banco_mb']} MB`)  \n"
+                    f"{_formatar_inteiro(resumo_fte['total_visitas'])} visita(s) • "
+                    f"{resumo_fte['total_agentes_cadastrados']} agente(s)"
+                )
+            else:
+                st.caption("🟡 **Banco FTE não inicializado**")
 
     return view_escolhida
 
@@ -1067,9 +1247,67 @@ def _navegar_para_view(destino: str) -> None:
     st.rerun()
 
 
+def _renderizar_view_fte_proxima_fase(view_ativa: str) -> None:
+    """Exibe resumo das capacidades e atalho para Painel & Configurações enquanto Fases 8-10 são implantadas."""
+    mapa_fases = {
+        VIEW_CHAT: ("💬 Chatbot Analítico — FTE & Recadastro", "Fase 8"),
+        VIEW_PRODUCAO: ("📊 Produção & Metas — FTE & Recadastro", "Fase 9"),
+        VIEW_MAPA: ("🗺️ Mapa & Rota do Dia — FTE & Recadastro", "Fase 10"),
+        VIEW_AUDITORIA: ("🛡️ Auditoria & Monitoramento — FTE & Recadastro", "Fase 10"),
+    }
+    titulo, fase_label = mapa_fases.get(view_ativa, ("📋 FTE & Recadastro", "Próxima fase"))
+    perfil = obter_contrato(CONTRATO_FTE)
+    resumo_fte = st.session_state.get("resumo_banco_fte")
+
+    st.title(titulo)
+    st.info(
+        f"A estrutura de dados isolada e a ingestão Multi-CSV/Excel do contrato **FTE & Recadastro** "
+        f"já estão operacionais em **⚙️ Painel & Configurações** (Fase 7). "
+        f"Esta visão dedicada será ativada na **{fase_label}**."
+    )
+
+    if resumo_fte is not None:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Visitas na Base", _formatar_inteiro(resumo_fte["total_visitas"]))
+        c2.metric("Vendas", _formatar_inteiro(resumo_fte["total_vendas"]))
+        c3.metric("Taxa de Conversão", f"{resumo_fte['taxa_conversao_pct']:.1f}%")
+        c4.metric("Agentes Cadastrados", _formatar_inteiro(resumo_fte["total_agentes_cadastrados"]))
+
+    with st.expander("📋 Matriz de capacidades desta base (o que existe e o que não se aplica)", expanded=True):
+        for cap in resumo_capacidades_para_ui(perfil):
+            if cap["disponivel"]:
+                st.markdown(f"- ✅ **{cap['rotulo']}** — disponível na base FTE.")
+            else:
+                st.markdown(f"- ⚪ **{cap['rotulo']}** — {cap['mensagem_ausente']}")
+
+    if st.button("Ir para ⚙️ Painel & Configurações", type="primary"):
+        _navegar_para_view(VIEW_PAINEL)
+
+
 def main() -> None:
     _inicializar_estado()
-    view_ativa = _renderizar_sidebar()
+    contrato_ativo = st.session_state.get("contrato_ativo")
+
+    if contrato_ativo is None:
+        _renderizar_tela_selecao_contrato()
+        return
+
+    view_ativa = _renderizar_sidebar(contrato_ativo)
+
+    if contrato_ativo == CONTRATO_FTE:
+        if view_ativa == VIEW_PAINEL:
+            banco_fte_str = st.session_state.get("banco_fte_ativo")
+            caminho_fte = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
+            renderizar_view_painel_fte(
+                caminho_banco=caminho_fte,
+                resumo=st.session_state.get("resumo_banco_fte"),
+                config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
+                on_banco_atualizado=_recarregar_resumo_banco_fte,
+                renderizar_aba_ia_cb=_renderizar_aba_ia,
+            )
+        else:
+            _renderizar_view_fte_proxima_fase(view_ativa)
+        return
 
     if view_ativa == VIEW_CHAT:
         _renderizar_view_chatbot()
