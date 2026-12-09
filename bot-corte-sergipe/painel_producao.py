@@ -180,12 +180,12 @@ def _renderizar_alerta_equipes_fora_lista(
         amostra += f" e +{qtd - 4}"
 
     st.warning(
-        f"⚠️ **Equipes Fora da Lista (`vw_pendencias_cadastro`):** "
-        f"**{qtd}** código(s) presente(s) no fechamento ainda não estão na tabela `equipes`: {amostra}. "
-        "Cadastre abaixo direto no DuckDB sem precisar editar planilhas externas."
+        f"⚠️ **Equipes fora da lista:** "
+        f"**{qtd}** código(s) presente(s) no fechamento ainda não possuem cadastro: {amostra}. "
+        "Cadastre abaixo diretamente pelo painel."
     )
 
-    with st.expander("➕ Cadastrar equipe fora da lista direto no DuckDB", expanded=False):
+    with st.expander("➕ Cadastrar equipe fora da lista", expanded=False):
         opcoes_cod = [
             f"{item['chave_norm']} — {item['referencia']} ({_fmt_int(item['registros_concluidos'])} concl. / {_fmt_int(item['total_registros'])} total)"
             for item in lista_pend
@@ -223,7 +223,7 @@ def _renderizar_alerta_equipes_fora_lista(
                 funcao_input = st.text_input("Função (opcional)", placeholder="Ex.: AGENTE COMERCIAL")
 
             enviado = st.form_submit_button(
-                "💾 Salvar equipe na tabela `equipes` (DuckDB)",
+                "💾 Salvar equipe",
                 type="primary",
             )
             if enviado:
@@ -244,7 +244,7 @@ def _renderizar_alerta_equipes_fora_lista(
                     on_resetar_ia()
                     st.success(
                         f"Equipe **{res_cad['colaborador']}** (código `{res_cad['codigo_equipe_norm']}`, "
-                        f"{res_cad['tipo_veiculo']}) gravada na tabela `equipes` do DuckDB!"
+                        f"{res_cad['tipo_veiculo']}) cadastrada com sucesso!"
                     )
                     st.rerun()
 
@@ -318,13 +318,10 @@ def renderizar_view_producao_metas(
 ) -> None:
     """Renderiza a visão dedicada `📊 Produção & Metas` (Fase 4)."""
     st.title("📊 Produção & Metas")
-    st.caption(
-        "Painel tático de coordenação lendo diretamente `vw_fechamento_enriquecido` (DuckDB local • 100% LGPD-safe)."
-    )
 
     if caminho_banco is None or resumo is None:
         st.info(
-            "O banco DuckDB ainda não foi construído. "
+            "Nenhuma base de dados foi carregada ainda. "
             "Acesse **Painel & Configurações** para importar a base de fechamento."
         )
         if st.button("⚙️ Abrir Painel & Configurações", type="primary"):
@@ -622,9 +619,9 @@ def renderizar_view_producao_metas(
         _renderizar_botao_copiar_whatsapp(texto_wpp)
     with a2:
         rotulo_mob = (
-            "📱 PDF Mobile (120×215mm • 1 pág.)"
+            "📱 PDF Mobile (1 pág.)"
             if eh_eq_unica
-            else "📱 Exportar PDF Mobile (120×215mm)"
+            else "📱 Exportar PDF Mobile"
         )
         st.download_button(
             label=rotulo_mob,

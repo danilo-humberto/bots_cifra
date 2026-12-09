@@ -37,7 +37,6 @@ from banco_fte import (
     vincular_alias_agente_fte,
 )
 from config import META_AGENTE_FTE_PADRAO, salvar_config_fte
-from contratos import CONTRATO_FTE, mensagem_capacidade_ausente
 from relatorios_painel_fte import (
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
@@ -218,7 +217,7 @@ def _renderizar_alerta_agentes_fora_lista_fte(
         amostra += f" e +{qtd - 4}"
 
     st.warning(
-        f"⚠️ **Agentes Fora da Lista (`vw_agentes_fte_fora_lista`):** "
+        f"⚠️ **Agentes fora da lista:** "
         f"**{qtd}** nome(s) com **{_fmt_int(total_vis_fora)}** visita(s) ainda não estão "
         f"vinculados a um agente oficial: {amostra}."
     )
@@ -335,7 +334,7 @@ def _renderizar_alerta_agentes_fora_lista_fte(
             )
 
             if st.button(
-                "💾 Cadastrar Novo Agente no DuckDB",
+                "💾 Cadastrar Novo Agente",
                 type="primary",
                 key="fte_painel_btn_cadastrar_novo_agente",
             ):
@@ -443,10 +442,6 @@ def renderizar_view_producao_metas_fte(
 ) -> None:
     """Renderiza a visão `📊 Produção & Metas` completa para FTE & Recadastro."""
     st.title("📊 Produção & Metas — FTE & Recadastro")
-    st.caption(
-        "Painel tático hierárquico (Regional → Equipe → Agente) lendo diretamente "
-        "`vw_visitas_fte_enriquecida` (DuckDB local • 100% LGPD-safe)."
-    )
 
     destino = caminho_banco or BANCO_FTE_PADRAO_PATH
     if resumo is None or int(resumo.get("total_visitas", 0)) == 0:
@@ -530,7 +525,7 @@ def renderizar_view_producao_metas_fte(
             if st.button(
                 "💾 Salvar meta",
                 width="stretch",
-                help="Grava esta meta em config_fte.json para uso em todo o sistema.",
+                help="Salva esta meta como padrão para todo o painel.",
                 key="fte_painel_btn_salvar_meta",
             ):
                 nova_cfg = salvar_config_fte(
@@ -540,7 +535,7 @@ def renderizar_view_producao_metas_fte(
                     }
                 )
                 on_config_atualizada(nova_cfg)
-                st.toast(f"Meta salva em config_fte.json: {_fmt_int(meta_input)} visitas/agente!")
+                st.toast(f"Meta salva com sucesso: {_fmt_int(meta_input)} visitas/agente!")
 
         # Linha 2: Regional, Equipes, Classificação, Município
         f6, f7, f8, f9 = st.columns([1.1, 1.3, 1.3, 1.3])
@@ -792,19 +787,6 @@ def renderizar_view_producao_metas_fte(
                         args=(chave_kpi,),
                     )
 
-    # Aviso discreto e amigável sobre métricas ausentes na base FTE (Faturamento e SLA)
-    st.caption(
-        "ℹ️ **Indicadores da base FTE & Recadastro:** exibe as 5 classificações oficiais e Conversão %. "
-        "Faturamento (R$) e Controle de SLA não constam na base deste contrato."
-    )
-    with st.expander("Detalhes sobre indicadores não aplicáveis a este contrato", expanded=False):
-        msg_fat = mensagem_capacidade_ausente(CONTRATO_FTE, "tem_faturamento")
-        msg_sla = mensagem_capacidade_ausente(CONTRATO_FTE, "tem_sla")
-        if msg_fat:
-            st.markdown(f"- {msg_fat}")
-        if msg_sla:
-            st.markdown(f"- {msg_sla}")
-
     if not dados["agentes"]:
         st.info("Nenhum agente ou registro encontrado para a combinação de filtros selecionada.")
         return
@@ -887,7 +869,7 @@ def renderizar_view_producao_metas_fte(
 
     # 4. Barra de Ações Rápidas (WhatsApp + CSV + PDF Mobile + PDF A4)
     st.divider()
-    st.subheader("📤 Compartilhar & Exportar Relatórios (LGPD-Safe)")
+    st.subheader("📤 Compartilhar & Exportar Relatórios")
     texto_wpp = gerar_resumo_whatsapp_fte(dados, filtros=filtros_ativos)
     csv_bytes = gerar_csv_producao_fte(dados)
     pdf_mobile_bytes = gerar_pdf_mobile_fte(dados, filtros=filtros_ativos)
@@ -915,9 +897,9 @@ def renderizar_view_producao_metas_fte(
         )
     with a3:
         rotulo_mob = (
-            "📱 PDF Mobile (120×215mm • 1 pág.)"
+            "📱 PDF Mobile (1 pág.)"
             if eh_eq_unica
-            else "📱 Exportar PDF Mobile (120×215mm)"
+            else "📱 Exportar PDF Mobile"
         )
         st.download_button(
             label=rotulo_mob,
