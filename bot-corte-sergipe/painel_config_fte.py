@@ -516,6 +516,7 @@ def renderizar_view_painel_fte(
     config_fte: dict[str, Any],
     on_banco_atualizado: Callable[[Path], None],
     renderizar_aba_ia_cb: Callable[[], None] | None = None,
+    renderizar_aba_sync_api_cb: Callable[[], None] | None = None,
     *,
     modo_dev: bool = False,
 ) -> None:
@@ -542,6 +543,9 @@ def renderizar_view_painel_fte(
         "🎯 Metas & Regras",
         "⬇️ Exportação",
     ]
+    mostrar_sync = renderizar_aba_sync_api_cb is not None
+    if mostrar_sync:
+        nomes_abas.append("🔄 Sincronização & API")
     mostrar_ia = modo_dev and renderizar_aba_ia_cb is not None
     if mostrar_ia:
         nomes_abas.append("🤖 Inteligência Artificial")
@@ -561,6 +565,11 @@ def renderizar_view_painel_fte(
         _renderizar_aba_metas_fte(config_fte)
     with abas[3]:
         _renderizar_aba_exportacao_fte(destino, resumo)
+    idx_aba = 4
+    if mostrar_sync and renderizar_aba_sync_api_cb is not None:
+        with abas[idx_aba]:
+            renderizar_aba_sync_api_cb()
+        idx_aba += 1
     if mostrar_ia and renderizar_aba_ia_cb is not None:
-        with abas[4]:
+        with abas[idx_aba]:
             renderizar_aba_ia_cb()

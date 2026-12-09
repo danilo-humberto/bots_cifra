@@ -37,6 +37,7 @@ from banco_fte import (
     vincular_alias_agente_fte,
 )
 from config import META_AGENTE_FTE_PADRAO, salvar_config_fte
+from painel_sync_api import renderizar_bloco_resumo_executivo_fte
 from relatorios_painel_fte import (
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
@@ -921,3 +922,10 @@ def renderizar_view_producao_metas_fte(
 
     with st.expander("👁️ Visualizar texto do Resumo WhatsApp", expanded=False):
         st.code(texto_wpp, language="markdown")
+
+    renderizar_bloco_resumo_executivo_fte(
+        caminho_banco=destino,
+        data_inicio=di_iso,
+        data_fim=df_iso,
+        meta_por_agente=int(meta_input),
+    )

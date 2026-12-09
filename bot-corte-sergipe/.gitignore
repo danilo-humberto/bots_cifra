@@ -15,9 +15,10 @@
 *.duckdb.tmp
 .cache_planilhas/
 
-# Configurações geradas em runtime pela UI
+# Configurações geradas em runtime pela UI / sincronização
 config.json
 config_fte.json
+sync_config.json
 
 # Ambiente virtual Python e caches
 .venv/

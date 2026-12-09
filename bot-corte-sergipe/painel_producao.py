@@ -27,6 +27,7 @@ from banco import (
     obter_opcoes_filtros_painel_banco,
 )
 from config import MODO_CONTAGEM_UNICA
+from painel_sync_api import renderizar_bloco_resumo_executivo_corte
 from relatorios_painel import (
     gerar_pdf_a4_paisagem,
     gerar_pdf_mobile,
@@ -641,3 +642,9 @@ def renderizar_view_producao_metas(
 
     with st.expander("👁️ Visualizar texto do Resumo WhatsApp", expanded=False):
         st.code(texto_wpp, language="markdown")
+
+    renderizar_bloco_resumo_executivo_corte(
+        caminho_banco=caminho_banco,
+        ciclo_sel=ciclo_escolhido,
+        config_atual=config_atual,
+    )
