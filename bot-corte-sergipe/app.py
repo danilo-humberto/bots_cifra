@@ -83,7 +83,9 @@ from graficos_fte import (
     construir_paineis_metas_fte,
 )
 from auditoria_monitoramento import renderizar_view_auditoria_monitoramento
+from auditoria_monitoramento_fte import renderizar_view_auditoria_monitoramento_fte
 from mapa_rota import renderizar_view_mapa_rota
+from mapa_rota_fte import renderizar_view_mapa_rota_fte
 from painel_config_fte import renderizar_view_painel_fte
 from painel_producao import renderizar_view_producao_metas
 from painel_producao_fte import renderizar_view_producao_metas_fte
@@ -1366,41 +1368,6 @@ def _navegar_para_view(destino: str) -> None:
     st.rerun()
 
 
-def _renderizar_view_fte_proxima_fase(view_ativa: str) -> None:
-    """Exibe resumo das capacidades e atalho para Painel & Configurações enquanto a Fase 10 é implantada."""
-    mapa_fases = {
-        VIEW_MAPA: ("🗺️ Mapa & Rota do Dia — FTE & Recadastro", "Fase 10"),
-        VIEW_AUDITORIA: ("🛡️ Auditoria & Monitoramento — FTE & Recadastro", "Fase 10"),
-    }
-    titulo, fase_label = mapa_fases.get(view_ativa, ("📋 FTE & Recadastro", "Próxima fase"))
-    perfil = obter_contrato(CONTRATO_FTE)
-    resumo_fte = st.session_state.get("resumo_banco_fte")
-
-    st.title(titulo)
-    st.info(
-        f"A estrutura de dados isolada (**Fase 7**), o **Chatbot Analítico + Text-to-SQL + Gráficos** (**Fase 8**) "
-        f"e o painel **Produção & Metas + Relatórios** (**Fase 9**) do contrato **FTE & Recadastro** já estão operacionais. "
-        f"Esta visão dedicada será ativada na **{fase_label}**."
-    )
-
-    if resumo_fte is not None:
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Visitas na Base", _formatar_inteiro(resumo_fte["total_visitas"]))
-        c2.metric("Vendas", _formatar_inteiro(resumo_fte["total_vendas"]))
-        c3.metric("Taxa de Conversão", f"{resumo_fte['taxa_conversao_pct']:.1f}%")
-        c4.metric("Agentes Cadastrados", _formatar_inteiro(resumo_fte["total_agentes_cadastrados"]))
-
-    with st.expander("📋 Matriz de capacidades desta base (o que existe e o que não se aplica)", expanded=True):
-        for cap in resumo_capacidades_para_ui(perfil):
-            if cap["disponivel"]:
-                st.markdown(f"- ✅ **{cap['rotulo']}** — disponível na base FTE.")
-            else:
-                st.markdown(f"- ⚪ **{cap['rotulo']}** — {cap['mensagem_ausente']}")
-
-    if st.button("Ir para ⚙️ Painel & Configurações", type="primary"):
-        _navegar_para_view(VIEW_PAINEL)
-
-
 def main() -> None:
     _inicializar_estado()
     contrato_ativo = st.session_state.get("contrato_ativo")
@@ -1434,7 +1401,33 @@ def main() -> None:
                 on_banco_atualizado=_ao_atualizar_fte,
                 on_config_atualizada=_ao_atualizar_config_fte,
             )
-        elif view_ativa == VIEW_PAINEL:
+        elif view_ativa == VIEW_MAPA:
+            renderizar_view_mapa_rota_fte(
+                caminho_banco=caminho_fte,
+                resumo=st.session_state.get("resumo_banco_fte"),
+                on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
+                on_voltar_auditoria=lambda: _navegar_para_view(VIEW_AUDITORIA),
+            )
+        elif view_ativa == VIEW_AUDITORIA:
+            def _abrir_rota_no_mapa_fte(
+                agente_alvo: str,
+                data_iso_alvo: str | None,
+            ) -> None:
+                st.session_state["fte_mapa_drilldown_pendente"] = {
+                    "agente": agente_alvo,
+                    "data_iso": data_iso_alvo or "",
+                    "origem": "Auditoria & Monitoramento",
+                }
+                _navegar_para_view(VIEW_MAPA)
+
+            renderizar_view_auditoria_monitoramento_fte(
+                caminho_banco=caminho_fte,
+                resumo=st.session_state.get("resumo_banco_fte"),
+                config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
+                on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
+                on_abrir_rota_mapa=_abrir_rota_no_mapa_fte,
+            )
+        else:
             renderizar_view_painel_fte(
                 caminho_banco=caminho_fte,
                 resumo=st.session_state.get("resumo_banco_fte"),
@@ -1442,8 +1435,6 @@ def main() -> None:
                 on_banco_atualizado=_ao_atualizar_fte,
                 renderizar_aba_ia_cb=_renderizar_aba_ia,
             )
-        else:
-            _renderizar_view_fte_proxima_fase(view_ativa)
         return
 
     if view_ativa == VIEW_CHAT:
