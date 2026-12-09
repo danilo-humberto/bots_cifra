@@ -17,6 +17,7 @@
 
 # Configurações geradas em runtime pela UI
 config.json
+config_fte.json
 
 # Ambiente virtual Python e caches
 .venv/

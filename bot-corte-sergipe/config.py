@@ -26,6 +26,9 @@ MODO_CONTAGEM_PADRAO: str = MODO_CONTAGEM_UNICA
 
 CONFIG_PADRAO_PATH: Path = Path(__file__).resolve().parent / "config.json"
 
+META_AGENTE_FTE_PADRAO: int = 50
+CONFIG_FTE_PADRAO_PATH: Path = Path(__file__).resolve().parent / "config_fte.json"
+
 
 def config_padrao() -> dict[str, Any]:
     """Retorna uma cópia limpa das configurações padrão do sistema."""
@@ -93,34 +96,83 @@ def sanitizar_config(dados: dict[str, Any] | None) -> dict[str, Any]:
     return base
 
 
-def carregar_config(caminho: Path | str | None = None) -> dict[str, Any]:
-    """Lê config.json do disco com fallback seguro caso o arquivo não exista ou esteja corrompido."""
-    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+def _ler_json_com_fallback(destino: Path) -> dict[str, Any] | None:
     if not destino.exists():
-        return config_padrao()
-
+        return None
     try:
         conteudo = json.loads(destino.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return config_padrao()
+        return None
+    return conteudo if isinstance(conteudo, dict) else None
 
-    return sanitizar_config(conteudo)
 
-
-def salvar_config(config: dict[str, Any], caminho: Path | str | None = None) -> dict[str, Any]:
-    """Sanitiza e salva a configuração de forma atômica em config.json."""
-    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+def _escrever_json_atomico(destino: Path, dados: dict[str, Any]) -> None:
     destino.parent.mkdir(parents=True, exist_ok=True)
-    config_limpa = sanitizar_config(deepcopy(config))
-
     fd, tmp_path = tempfile.mkstemp(dir=destino.parent, prefix=".config_", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as arquivo_tmp:
-            json.dump(config_limpa, arquivo_tmp, ensure_ascii=False, indent=2)
+            json.dump(dados, arquivo_tmp, ensure_ascii=False, indent=2)
         os.replace(tmp_path, destino)
     except Exception:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
 
+
+def carregar_config(caminho: Path | str | None = None) -> dict[str, Any]:
+    """Lê config.json do disco com fallback seguro caso o arquivo não exista ou esteja corrompido."""
+    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+    conteudo = _ler_json_com_fallback(destino)
+    if conteudo is None:
+        return config_padrao()
+    return sanitizar_config(conteudo)
+
+
+def salvar_config(config: dict[str, Any], caminho: Path | str | None = None) -> dict[str, Any]:
+    """Sanitiza e salva a configuração de forma atômica em config.json."""
+    destino = Path(caminho) if caminho is not None else CONFIG_PADRAO_PATH
+    config_limpa = sanitizar_config(deepcopy(config))
+    _escrever_json_atomico(destino, config_limpa)
+    return config_limpa
+
+
+def config_fte_padrao() -> dict[str, Any]:
+    """Retorna uma cópia limpa das configurações padrão do contrato FTE & Recadastro."""
+    return {
+        "meta_por_agente": META_AGENTE_FTE_PADRAO,
+        "deduplicar_por_nr_visita_automatico": True,
+    }
+
+
+def sanitizar_config_fte(dados: dict[str, Any] | None) -> dict[str, Any]:
+    """Garante integridade estrutural da configuração FTE aplicando fallbacks seguros."""
+    base = config_fte_padrao()
+    if not isinstance(dados, dict):
+        return base
+
+    base["meta_por_agente"] = _normalizar_meta(
+        dados.get("meta_por_agente"),
+        META_AGENTE_FTE_PADRAO,
+    )
+    dedup_raw = dados.get("deduplicar_por_nr_visita_automatico")
+    if isinstance(dedup_raw, bool):
+        base["deduplicar_por_nr_visita_automatico"] = dedup_raw
+
+    return base
+
+
+def carregar_config_fte(caminho: Path | str | None = None) -> dict[str, Any]:
+    """Lê config_fte.json do disco com fallback seguro caso não exista ou esteja corrompido."""
+    destino = Path(caminho) if caminho is not None else CONFIG_FTE_PADRAO_PATH
+    conteudo = _ler_json_com_fallback(destino)
+    if conteudo is None:
+        return config_fte_padrao()
+    return sanitizar_config_fte(conteudo)
+
+
+def salvar_config_fte(config: dict[str, Any], caminho: Path | str | None = None) -> dict[str, Any]:
+    """Sanitiza e salva a configuração FTE de forma atômica em config_fte.json."""
+    destino = Path(caminho) if caminho is not None else CONFIG_FTE_PADRAO_PATH
+    config_limpa = sanitizar_config_fte(deepcopy(config))
+    _escrever_json_atomico(destino, config_limpa)
     return config_limpa
