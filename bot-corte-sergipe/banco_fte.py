@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -35,6 +36,23 @@ import pandas as pd
 from python_calamine import CalamineWorkbook
 
 from agentes_fte_padrao import AGENTES_FTE_PADRAO
+from banco import (
+    ErroSegurancaSQL,
+    FUNCOES_SQL_PROIBIDAS,
+    LIMITE_LINHAS_SQL_MAXIMO,
+    LIMITE_LINHAS_SQL_PADRAO,
+    MAX_TAMANHO_SQL_CARACTERES,
+    PALAVRAS_SQL_PROIBIDAS,
+    PREFIXOS_FUNCAO_SQL_PROIBIDOS,
+    TIMEOUT_SQL_ANALITICO_MAXIMO_SEGUNDOS,
+    TIMEOUT_SQL_ANALITICO_SEGUNDOS,
+    TIPOS_NO_CONSULTA_SQL_PERMITIDOS,
+    _desambiguar_colunas_sql,
+    _limpar_cerca_markdown_sql,
+    _remover_comentarios_e_strings_sql,
+    _serializar_valor_sql,
+    _usar_conexao_sql_segura,
+)
 
 RAIZ_PROJETO: Path = Path(__file__).resolve().parent
 BANCO_FTE_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_fte_recadastro.duckdb"
@@ -86,6 +104,63 @@ COLUNAS_LGPD_FTE_BLOQUEADAS: frozenset[str] = frozenset(
         "cmr_clas_observacao",
         "observacao_sl_rec",
     }
+)
+
+OBJETOS_SQL_ANALITICO_FTE_PERMITIDOS: frozenset[str] = frozenset(
+    {
+        VIEW_VISITAS_FTE,
+        TABELA_AGENTES_FTE,
+        VIEW_FORA_LISTA_FTE,
+    }
+)
+
+COLUNAS_LGPD_FTE_SQL_PROIBIDAS: frozenset[str] = COLUNAS_LGPD_FTE_BLOQUEADAS | {
+    "moradorcpfcnpj_sl_rec",
+    "nomemorador_sl_rec",
+    "nomemae_sl_rec",
+    "nomepai_sl_rec",
+    "datanascimento_sl_rec",
+    "telefonecelular_sl_rec",
+    "endereco",
+    "numimovel",
+    "numhidrometro",
+    "observacao",
+    "cpf",
+    "cnpj",
+}
+
+DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS: tuple[str, ...] = (
+    "tipo_apontamento",
+    "fase",
+    "sit_imovel",
+    "matricula",
+    "possui_hidrometro",
+    "sp_alvo_supressao",
+    "municipio",
+    "bairro",
+    "categoria_principal",
+    "fraude_constatada",
+    "regional",
+    "equipe",
+    "dia_semana",
+    "nome_arquivo",
+)
+
+NIVEIS_RANKING_FTE_PERMITIDOS: tuple[str, ...] = (
+    "regional",
+    "equipe",
+    "agente",
+    "municipio",
+)
+
+METRICAS_RANKING_FTE_PERMITIDAS: tuple[str, ...] = (
+    "total_visitas",
+    "vendas",
+    "taxa_conversao_pct",
+    "ausente",
+    "recusa",
+    "fraude",
+    "outros",
 )
 
 _DIAS_SEMANA_PT: tuple[str, ...] = (
@@ -1718,3 +1793,1908 @@ def exportar_consolidado_fte_lgpd_safe(
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="FTE_Recadastro_LGPD_Safe")
     return buffer.getvalue()
+
+
+# -----------------------------------------------------------------------------
+# Consultas Analíticas Determinísticas FTE (Chatbot & Gráficos — Fase 8)
+# -----------------------------------------------------------------------------
+_ORDEM_DIAS_SEMANA_SQL = """
+CASE dia_semana
+    WHEN 'Segunda' THEN 1
+    WHEN 'Terça' THEN 2
+    WHEN 'Quarta' THEN 3
+    WHEN 'Quinta' THEN 4
+    WHEN 'Sexta' THEN 5
+    WHEN 'Sábado' THEN 6
+    WHEN 'Domingo' THEN 7
+    ELSE 8
+END
+"""
+
+_ALIASES_DIMENSAO_FTE: dict[str, str] = {
+    "tipo_apontamento": "tipo_apontamento",
+    "tipoapontamento": "tipo_apontamento",
+    "apontamento": "tipo_apontamento",
+    "fase": "fase",
+    "sit_imovel": "sit_imovel",
+    "sitimovel": "sit_imovel",
+    "situacao_imovel": "sit_imovel",
+    "matricula": "matricula",
+    "possui_hidrometro": "possui_hidrometro",
+    "possuihidrometro": "possui_hidrometro",
+    "hidrometro": "possui_hidrometro",
+    "sp_alvo_supressao": "sp_alvo_supressao",
+    "sp_alvosupressao": "sp_alvo_supressao",
+    "alvo_supressao": "sp_alvo_supressao",
+    "supressao": "sp_alvo_supressao",
+    "municipio": "municipio",
+    "cidade": "municipio",
+    "bairro": "bairro",
+    "categoria_principal": "categoria_principal",
+    "categoriaprincipal": "categoria_principal",
+    "fraude_constatada": "fraude_constatada",
+    "fraudeconstatada": "fraude_constatada",
+    "regional": "regional",
+    "equipe": "equipe",
+    "dia_semana": "dia_semana",
+    "diasemana": "dia_semana",
+    "nome_arquivo": "nome_arquivo",
+    "arquivo": "nome_arquivo",
+}
+
+_ALIASES_NIVEL_RANKING_FTE: dict[str, str] = {
+    "regional": "regional",
+    "regionais": "regional",
+    "equipe": "equipe",
+    "equipes": "equipe",
+    "agente": "agente",
+    "agentes": "agente",
+    "colaborador": "agente",
+    "municipio": "municipio",
+    "municipios": "municipio",
+    "cidade": "municipio",
+    "cidades": "municipio",
+}
+
+_ALIASES_METRICA_RANKING_FTE: dict[str, str] = {
+    "total_visitas": "total_visitas",
+    "visitas": "total_visitas",
+    "total": "total_visitas",
+    "producao": "total_visitas",
+    "vendas": "vendas",
+    "venda": "vendas",
+    "se_liga": "vendas",
+    "taxa_conversao_pct": "taxa_conversao_pct",
+    "taxa_conversao": "taxa_conversao_pct",
+    "conversao": "taxa_conversao_pct",
+    "ausente": "ausente",
+    "ausentes": "ausente",
+    "recusa": "recusa",
+    "recusas": "recusa",
+    "fraude": "fraude",
+    "fraudes": "fraude",
+    "outros": "outros",
+}
+
+
+def _taxa_pct(parte: int | float, total: int | float, casas: int = 2) -> float:
+    if not total:
+        return 0.0
+    return round((float(parte) / float(total)) * 100.0, casas)
+
+
+def _variacao_pct_fte(base: float, atual: float) -> float | None:
+    if base == 0:
+        return None if atual == 0 else 100.0
+    return round(((atual - base) / abs(base)) * 100.0, 2)
+
+
+def _obter_datas_disponiveis_con(con: duckdb.DuckDBPyConnection) -> list[str]:
+    rows = con.execute(
+        f"""
+        SELECT DISTINCT data_iso
+        FROM {VIEW_VISITAS_FTE}
+        WHERE data_iso IS NOT NULL AND data_iso <> ''
+        ORDER BY data_iso ASC
+        """
+    ).fetchall()
+    return [str(r[0]) for r in rows if r[0]]
+
+
+def _normalizar_data_filtro_fte(
+    valor: Any,
+    datas_disponiveis: Sequence[str] | None = None,
+) -> str | None:
+    """Normaliza data de filtro (`YYYY-MM-DD`, `DD/MM/YYYY` ou termos relativos) para ISO."""
+    if valor is None:
+        return None
+    if isinstance(valor, datetime):
+        return valor.date().isoformat()
+    if isinstance(valor, date):
+        return valor.isoformat()
+
+    texto = str(valor).strip()
+    if not texto:
+        return None
+
+    chave = normalizar_nome_fte(texto).lower()
+    datas = list(datas_disponiveis or [])
+    if datas:
+        if chave in {"ultima", "ultima data", "ultimo dia", "mais recente", "hoje", "atual"}:
+            return datas[-1]
+        if chave in {"anterior", "penultima", "penultima data", "penultimo dia", "dia anterior", "ontem"}:
+            if len(datas) >= 2:
+                return datas[-2]
+            raise ValueError(
+                f"Não há data anterior disponível; a base possui apenas a data {datas[0]}."
+            )
+        if chave in {"primeira", "primeira data", "primeiro dia", "inicial"}:
+            return datas[0]
+
+    m_iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", texto)
+    if m_iso:
+        try:
+            return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"Data inválida: '{texto}'.") from exc
+
+    m_br = re.fullmatch(r"(\d{2})[/\-](\d{2})[/\-](\d{4})", texto)
+    if m_br:
+        try:
+            return date(int(m_br.group(3)), int(m_br.group(2)), int(m_br.group(1))).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"Data inválida: '{texto}'.") from exc
+
+    raise ValueError(
+        f"Formato de data não reconhecido: '{texto}'. Use YYYY-MM-DD, DD/MM/YYYY ou 'última'/'anterior'."
+    )
+
+
+def _normalizar_classificacao_fte(valor: str | None) -> str | None:
+    if valor is None or not str(valor).strip():
+        return None
+    chave = normalizar_nome_fte(valor)
+    mapa = {
+        "VENDA": "VENDAS",
+        "VENDAS": "VENDAS",
+        "SE LIGA": "VENDAS",
+        "SE LIGA - RECADASTRO": "VENDAS",
+        "AUSENTE": "AUSENTE",
+        "CLIENTE AUSENTE": "AUSENTE",
+        "RECUSA": "RECUSA",
+        "FRAUDE": "FRAUDE",
+        "OUTRO": "OUTROS",
+        "OUTROS": "OUTROS",
+    }
+    if chave in mapa:
+        return mapa[chave]
+    validas = ", ".join(CLASSIFICACOES_FTE)
+    raise ValueError(f"Classificação inválida: '{valor}'. Valores aceitos: {validas}.")
+
+
+def _construir_where_visitas_fte(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    agente: str | None = None,
+    municipio: str | None = None,
+    fase: str | None = None,
+    classificacao: str | None = None,
+    arquivo: str | None = None,
+    alias: str = "",
+) -> tuple[str, list[Any], dict[str, Any]]:
+    """Constrói cláusula WHERE parametrizada segura sobre `vw_visitas_fte_enriquecida`."""
+    datas_disp = _obter_datas_disponiveis_con(con)
+    di = _normalizar_data_filtro_fte(data_inicio, datas_disp)
+    df_ = _normalizar_data_filtro_fte(data_fim, datas_disp)
+    if di and not df_ and data_inicio and normalizar_nome_fte(data_inicio) in {
+        "ULTIMA",
+        "ULTIMA DATA",
+        "ULTIMO DIA",
+        "MAIS RECENTE",
+        "HOJE",
+        "ATUAL",
+        "ANTERIOR",
+        "PENULTIMA",
+        "PENULTIMA DATA",
+        "PENULTIMO DIA",
+        "DIA ANTERIOR",
+        "ONTEM",
+        "PRIMEIRA",
+        "PRIMEIRA DATA",
+        "PRIMEIRO DIA",
+        "INICIAL",
+    }:
+        df_ = di
+    if di and df_ and di > df_:
+        raise ValueError(f"Período inválido: data inicial ({di}) é posterior à data final ({df_}).")
+
+    cls_norm = _normalizar_classificacao_fte(classificacao)
+    pref = f"{alias}." if alias else ""
+
+    conds: list[str] = []
+    params: list[Any] = []
+    filtros_aplicados: dict[str, Any] = {}
+
+    if di:
+        conds.append(f"{pref}data_iso >= ?")
+        params.append(di)
+        filtros_aplicados["data_inicio"] = di
+    if df_:
+        conds.append(f"{pref}data_iso <= ?")
+        params.append(df_)
+        filtros_aplicados["data_fim"] = df_
+    if regional and str(regional).strip():
+        reg_norm = normalizar_nome_fte(regional)
+        conds.append(f"UPPER(strip_accents(COALESCE({pref}regional, ''))) LIKE ?")
+        params.append(f"%{reg_norm}%")
+        filtros_aplicados["regional"] = str(regional).strip()
+    if equipe and str(equipe).strip():
+        eq_norm = normalizar_nome_fte(equipe)
+        conds.append(f"UPPER(strip_accents(COALESCE({pref}equipe, ''))) LIKE ?")
+        params.append(f"%{eq_norm}%")
+        filtros_aplicados["equipe"] = str(equipe).strip()
+    if agente and str(agente).strip():
+        ag_norm = normalizar_nome_fte(agente)
+        conds.append(
+            f"(UPPER(strip_accents(COALESCE({pref}agente_oficial, ''))) LIKE ? "
+            f"OR UPPER(strip_accents(COALESCE({pref}agente_original, ''))) LIKE ?)"
+        )
+        params.extend([f"%{ag_norm}%", f"%{ag_norm}%"])
+        filtros_aplicados["agente"] = str(agente).strip()
+    if municipio and str(municipio).strip():
+        mun_norm = normalizar_nome_fte(municipio)
+        conds.append(f"UPPER(strip_accents(COALESCE({pref}municipio, ''))) LIKE ?")
+        params.append(f"%{mun_norm}%")
+        filtros_aplicados["municipio"] = str(municipio).strip()
+    if fase and str(fase).strip():
+        fase_norm = normalizar_nome_fte(fase)
+        conds.append(f"UPPER(strip_accents(COALESCE({pref}fase, ''))) LIKE ?")
+        params.append(f"%{fase_norm}%")
+        filtros_aplicados["fase"] = str(fase).strip()
+    if cls_norm:
+        conds.append(f"{pref}classificacao = ?")
+        params.append(cls_norm)
+        filtros_aplicados["classificacao"] = cls_norm
+    if arquivo and str(arquivo).strip():
+        arq_norm = normalizar_nome_fte(arquivo)
+        conds.append(f"UPPER(strip_accents(COALESCE({pref}nome_arquivo, ''))) LIKE ?")
+        params.append(f"%{arq_norm}%")
+        filtros_aplicados["arquivo"] = str(arquivo).strip()
+
+    where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+    return where_sql, params, filtros_aplicados
+
+
+def _resolver_dimensao_fte(dimensao: str) -> str:
+    chave = normalizar_nome_fte(dimensao).lower().replace(" ", "_")
+    canon = _ALIASES_DIMENSAO_FTE.get(chave)
+    if canon and canon in DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS:
+        return canon
+    permitidas = ", ".join(DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS)
+    raise ValueError(f"Dimensão inválida: '{dimensao}'. Dimensões permitidas: {permitidas}.")
+
+
+def listar_periodos_fte(caminho_banco: Path | str | None = None) -> dict[str, Any]:
+    """Lista todas as datas, arquivos carregados e resumo diário da base FTE & Recadastro."""
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+            "total_visitas": 0,
+            "total_dias": 0,
+            "datas_disponiveis": [],
+            "por_data": [],
+            "arquivos": [],
+            "regionais_disponiveis": [],
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        total_visitas = int(con.execute(f"SELECT COUNT(*) FROM {VIEW_VISITAS_FTE}").fetchone()[0] or 0)
+        rows_datas = con.execute(
+            f"""
+            SELECT
+                data_iso,
+                MIN(dia_semana) AS dia_semana,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT agente_norm) AS agentes_ativos
+            FROM {VIEW_VISITAS_FTE}
+            WHERE data_iso IS NOT NULL AND data_iso <> ''
+            GROUP BY data_iso
+            ORDER BY data_iso ASC
+            """
+        ).fetchall()
+
+        arquivos_rows = con.execute(
+            f"""
+            SELECT
+                nome_arquivo,
+                formato,
+                total_linhas_lidas,
+                total_registros_validos,
+                duplicados_ignorados
+            FROM {TABELA_ARQUIVOS_FTE}
+            ORDER BY carregado_em DESC, nome_arquivo ASC
+            """
+        ).fetchall()
+
+        regionais_rows = con.execute(
+            f"""
+            SELECT DISTINCT regional
+            FROM {TABELA_AGENTES_FTE}
+            ORDER BY regional ASC
+            """
+        ).fetchall()
+
+    por_data: list[dict[str, Any]] = []
+    for data_iso, dia_sem, total, vendas, ausente, recusa, fraude, outros, ag_ativos in rows_datas:
+        tot_i = int(total or 0)
+        ven_i = int(vendas or 0)
+        por_data.append(
+            {
+                "data_iso": str(data_iso),
+                "dia_semana": str(dia_sem or ""),
+                "total_visitas": tot_i,
+                "vendas": ven_i,
+                "ausente": int(ausente or 0),
+                "recusa": int(recusa or 0),
+                "fraude": int(fraude or 0),
+                "outros": int(outros or 0),
+                "taxa_conversao_pct": _taxa_pct(ven_i, tot_i),
+                "agentes_ativos": int(ag_ativos or 0),
+            }
+        )
+
+    datas_disponiveis = [item["data_iso"] for item in por_data]
+    arquivos = [
+        {
+            "nome_arquivo": str(r[0]),
+            "formato": str(r[1]),
+            "total_linhas_lidas": int(r[2] or 0),
+            "total_registros_validos": int(r[3] or 0),
+            "duplicados_ignorados": int(r[4] or 0),
+        }
+        for r in arquivos_rows
+    ]
+
+    return {
+        "encontrado": total_visitas > 0,
+        "total_visitas": total_visitas,
+        "total_dias": len(datas_disponiveis),
+        "data_min": datas_disponiveis[0] if datas_disponiveis else None,
+        "data_max": datas_disponiveis[-1] if datas_disponiveis else None,
+        "datas_disponiveis": datas_disponiveis,
+        "por_data": por_data,
+        "arquivos": arquivos,
+        "regionais_disponiveis": [str(r[0]) for r in regionais_rows if r[0]],
+    }
+
+
+def contar_agentes_equipes_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+) -> dict[str, Any]:
+    """Conta agentes, equipes e regionais cadastradas vs. ativas em campo (com fora-da-lista)."""
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        where_vis, params_vis, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+        )
+
+        conds_cad: list[str] = ["COALESCE(ativo, TRUE) = TRUE"]
+        params_cad: list[Any] = []
+        if regional and str(regional).strip():
+            conds_cad.append("UPPER(strip_accents(COALESCE(regional, ''))) LIKE ?")
+            params_cad.append(f"%{normalizar_nome_fte(regional)}%")
+        if equipe and str(equipe).strip():
+            conds_cad.append("UPPER(strip_accents(COALESCE(equipe, ''))) LIKE ?")
+            params_cad.append(f"%{normalizar_nome_fte(equipe)}%")
+        where_cad = f"WHERE {' AND '.join(conds_cad)}"
+
+        cad_rows = con.execute(
+            f"""
+            SELECT nome_oficial_norm, nome_oficial, regional, equipe
+            FROM {TABELA_AGENTES_FTE}
+            {where_cad}
+            ORDER BY regional ASC, equipe ASC, nome_oficial ASC
+            """,
+            params_cad,
+        ).fetchall()
+
+        ativos_rows = con.execute(
+            f"""
+            SELECT
+                COALESCE(agente_oficial_norm, agente_norm) AS chave,
+                MIN(agente_oficial) AS agente_nome,
+                MIN(regional) AS regional,
+                MIN(equipe) AS equipe,
+                BOOL_OR(agente_cadastrado) AS cadastrado,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS vendas
+            FROM {VIEW_VISITAS_FTE}
+            {where_vis}
+            GROUP BY 1
+            """,
+            params_vis,
+        ).fetchall()
+
+    mapa_ativos_cad: dict[str, dict[str, Any]] = {}
+    fora_lista: list[dict[str, Any]] = []
+    for chave, ag_nome, reg, eq, cadastrado, tot_v, ven_v in ativos_rows:
+        if bool(cadastrado):
+            mapa_ativos_cad[str(chave)] = {
+                "total_visitas": int(tot_v or 0),
+                "vendas": int(ven_v or 0),
+                "regional": str(reg or ""),
+                "equipe": str(eq or ""),
+            }
+        else:
+            fora_lista.append(
+                {
+                    "agente": str(ag_nome or chave),
+                    "total_visitas": int(tot_v or 0),
+                    "vendas": int(ven_v or 0),
+                }
+            )
+
+    fora_lista.sort(key=lambda x: (-x["total_visitas"], x["agente"]))
+
+    resumo_reg: dict[str, dict[str, Any]] = {}
+    resumo_eq: dict[tuple[str, str], dict[str, Any]] = {}
+    agentes_cadastrados_ativos = 0
+
+    for norm, nome_of, reg, eq in cad_rows:
+        stats = mapa_ativos_cad.get(str(norm))
+        ativo_campo = stats is not None
+        if ativo_campo:
+            agentes_cadastrados_ativos += 1
+
+        reg_bucket = resumo_reg.setdefault(
+            str(reg),
+            {
+                "regional": str(reg),
+                "equipes_set": set(),
+                "equipes_ativas_set": set(),
+                "agentes_cadastrados": 0,
+                "agentes_ativos": 0,
+                "total_visitas": 0,
+                "vendas": 0,
+            },
+        )
+        reg_bucket["equipes_set"].add(str(eq))
+        reg_bucket["agentes_cadastrados"] += 1
+        if ativo_campo:
+            reg_bucket["equipes_ativas_set"].add(str(eq))
+            reg_bucket["agentes_ativos"] += 1
+            reg_bucket["total_visitas"] += stats["total_visitas"]
+            reg_bucket["vendas"] += stats["vendas"]
+
+        eq_key = (str(reg), str(eq))
+        eq_bucket = resumo_eq.setdefault(
+            eq_key,
+            {
+                "regional": str(reg),
+                "equipe": str(eq),
+                "agentes_cadastrados": 0,
+                "agentes_ativos": 0,
+                "total_visitas": 0,
+                "vendas": 0,
+            },
+        )
+        eq_bucket["agentes_cadastrados"] += 1
+        if ativo_campo:
+            eq_bucket["agentes_ativos"] += 1
+            eq_bucket["total_visitas"] += stats["total_visitas"]
+            eq_bucket["vendas"] += stats["vendas"]
+
+    por_regional = []
+    for item in sorted(resumo_reg.values(), key=lambda r: (-r["total_visitas"], r["regional"])):
+        por_regional.append(
+            {
+                "regional": item["regional"],
+                "equipes_cadastradas": len(item["equipes_set"]),
+                "equipes_ativas": len(item["equipes_ativas_set"]),
+                "agentes_cadastrados": item["agentes_cadastrados"],
+                "agentes_ativos": item["agentes_ativos"],
+                "total_visitas": item["total_visitas"],
+                "vendas": item["vendas"],
+                "taxa_conversao_pct": _taxa_pct(item["vendas"], item["total_visitas"]),
+            }
+        )
+
+    por_equipe = []
+    for item in sorted(resumo_eq.values(), key=lambda e: (-e["total_visitas"], e["equipe"])):
+        por_equipe.append(
+            {
+                "regional": item["regional"],
+                "equipe": item["equipe"],
+                "agentes_cadastrados": item["agentes_cadastrados"],
+                "agentes_ativos": item["agentes_ativos"],
+                "total_visitas": item["total_visitas"],
+                "vendas": item["vendas"],
+                "taxa_conversao_pct": _taxa_pct(item["vendas"], item["total_visitas"]),
+            }
+        )
+
+    total_cad = len(cad_rows)
+    total_eq_cad = len(resumo_eq)
+    total_reg_cad = len(resumo_reg)
+    total_eq_ativas = sum(1 for e in resumo_eq.values() if e["agentes_ativos"] > 0)
+    total_reg_ativas = sum(1 for r in resumo_reg.values() if r["agentes_ativos"] > 0)
+
+    return {
+        "encontrado": total_cad > 0 or len(ativos_rows) > 0,
+        "total_agentes_cadastrados": total_cad,
+        "total_equipes_cadastradas": total_eq_cad,
+        "total_regionais_cadastradas": total_reg_cad,
+        "agentes_cadastrados_ativos": agentes_cadastrados_ativos,
+        "agentes_cadastrados_sem_visita": max(0, total_cad - agentes_cadastrados_ativos),
+        "agentes_fora_lista": len(fora_lista),
+        "total_agentes_ativos": agentes_cadastrados_ativos + len(fora_lista),
+        "total_equipes_ativas": total_eq_ativas,
+        "total_regionais_ativas": total_reg_ativas,
+        "lista_agentes_fora_lista": fora_lista,
+        "por_regional": por_regional,
+        "por_equipe": por_equipe,
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+def consultar_producao_categorias_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    municipio: str | None = None,
+    fase: str | None = None,
+    agente: str | None = None,
+    arquivo: str | None = None,
+) -> dict[str, Any]:
+    """Retorna produção pelas 5 categorias oficiais FTE e Taxa de Conversão (%)."""
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        where_sql, params, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+            agente=agente,
+            municipio=municipio,
+            fase=fase,
+            arquivo=arquivo,
+        )
+
+        tot_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS total_vendas,
+                COUNT(DISTINCT agente_norm) AS agentes_ativos,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_com_producao,
+                SUM(CASE WHEN possui_gps THEN 1 ELSE 0 END) AS total_gps
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        cls_rows = con.execute(
+            f"""
+            SELECT classificacao, COUNT(*) AS qtd
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            GROUP BY classificacao
+            """,
+            params,
+        ).fetchall()
+
+    total_visitas = int(tot_row[0] or 0)
+    total_vendas = int(tot_row[1] or 0)
+    agentes_ativos = int(tot_row[2] or 0)
+    dias_prod = int(tot_row[3] or 0)
+    total_gps = int(tot_row[4] or 0)
+
+    contagens = {cat: 0 for cat in CLASSIFICACOES_FTE}
+    for cat, qtd in cls_rows:
+        if cat in contagens:
+            contagens[cat] = int(qtd or 0)
+
+    categorias = [
+        {
+            "classificacao": cat,
+            "quantidade": contagens[cat],
+            "percentual_pct": _taxa_pct(contagens[cat], total_visitas),
+        }
+        for cat in CLASSIFICACOES_FTE
+    ]
+
+    return {
+        "encontrado": total_visitas > 0,
+        "total_visitas": total_visitas,
+        "total_vendas": total_vendas,
+        "taxa_conversao_pct": _taxa_pct(total_vendas, total_visitas),
+        "categorias": categorias,
+        "categorias_mapa": contagens,
+        "agentes_ativos": agentes_ativos,
+        "dias_com_producao": dias_prod,
+        "media_visitas_por_dia": round(total_visitas / dias_prod, 2) if dias_prod > 0 else 0.0,
+        "cobertura_gps_pct": _taxa_pct(total_gps, total_visitas, casas=1),
+        "observacao_vendas": "VENDAS corresponde exclusivamente aos registros com situação 'SE LIGA - RECADASTRO'.",
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+def consultar_detalhamento_campo_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    dimensao: str,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    classificacao: str | None = None,
+    top_n: int = 15,
+) -> dict[str, Any]:
+    """Detalha visitas e conversão por um campo operacional seguro (ex.: fase, sit_imovel, matricula)."""
+    dim_canon = _resolver_dimensao_fte(dimensao)
+    limite = max(1, min(int(top_n or 15), 100))
+
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        where_sql, params, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+            classificacao=classificacao,
+        )
+
+        expr_bruta = f"NULLIF(TRIM(CAST({dim_canon} AS VARCHAR)), '')"
+        if dim_canon == "tipo_apontamento":
+            expr_grupo = f"UPPER(COALESCE({expr_bruta}, '(Não informado)'))"
+            expr_rotulo = f"MODE(COALESCE({expr_bruta}, '(Não informado)'))"
+        else:
+            expr_grupo = f"COALESCE({expr_bruta}, '(Não informado)')"
+            expr_rotulo = expr_grupo
+
+        tot_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN {expr_bruta} IS NOT NULL THEN 1 ELSE 0 END) AS preenchidos
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        total_visitas = int(tot_row[0] or 0)
+        preenchidos = int(tot_row[1] or 0)
+        nao_informados = max(0, total_visitas - preenchidos)
+
+        rows = con.execute(
+            f"""
+            SELECT
+                {expr_rotulo} AS valor,
+                COUNT(*) AS quantidade,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            GROUP BY {expr_grupo}
+            ORDER BY quantidade DESC, valor ASC
+            """,
+            params,
+        ).fetchall()
+
+    itens = []
+    for valor, qtd, vendas, ausente, recusa, fraude, outros in rows[:limite]:
+        qtd_i = int(qtd or 0)
+        ven_i = int(vendas or 0)
+        itens.append(
+            {
+                "valor": str(valor),
+                "quantidade": qtd_i,
+                "percentual_pct": _taxa_pct(qtd_i, total_visitas),
+                "vendas": ven_i,
+                "ausente": int(ausente or 0),
+                "recusa": int(recusa or 0),
+                "fraude": int(fraude or 0),
+                "outros": int(outros or 0),
+                "taxa_conversao_pct": _taxa_pct(ven_i, qtd_i),
+            }
+        )
+
+    return {
+        "encontrado": total_visitas > 0,
+        "dimensao": dim_canon,
+        "total_visitas": total_visitas,
+        "registros_preenchidos": preenchidos,
+        "registros_nao_informados": nao_informados,
+        "cobertura_pct": _taxa_pct(preenchidos, total_visitas, casas=1),
+        "total_categorias_distintas": len(rows),
+        "itens": itens,
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+def avaliar_metas_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    meta_por_agente: int = 50,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    incluir_zerados: bool = True,
+    agrupar_por: str = "agente",
+) -> dict[str, Any]:
+    """Avalia o atingimento da meta individual por agente (e proporcional por equipe/regional)."""
+    meta_eff = max(0, int(meta_por_agente))
+    agrup_norm = normalizar_nome_fte(agrupar_por or "agente").lower()
+    if agrup_norm not in {"agente", "equipe", "regional"}:
+        raise ValueError("`agrupar_por` deve ser 'agente', 'equipe' ou 'regional'.")
+
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        total_banco = int(con.execute(f"SELECT COUNT(*) FROM {VIEW_VISITAS_FTE}").fetchone()[0] or 0)
+        if total_banco == 0:
+            return {
+                "encontrado": False,
+                "erro": "Nenhuma visita carregada na base FTE ainda. Importe arquivos CSV/Excel em Painel & Configurações.",
+                "meta_por_agente": meta_eff,
+            }
+
+        where_vis, params_vis, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+        )
+
+        conds_cad: list[str] = ["COALESCE(ativo, TRUE) = TRUE"]
+        params_cad: list[Any] = []
+        if regional and str(regional).strip():
+            conds_cad.append("UPPER(strip_accents(COALESCE(regional, ''))) LIKE ?")
+            params_cad.append(f"%{normalizar_nome_fte(regional)}%")
+        if equipe and str(equipe).strip():
+            conds_cad.append("UPPER(strip_accents(COALESCE(equipe, ''))) LIKE ?")
+            params_cad.append(f"%{normalizar_nome_fte(equipe)}%")
+        where_cad = f"WHERE {' AND '.join(conds_cad)}"
+
+        agentes_rows = con.execute(
+            f"""
+            SELECT nome_oficial_norm, nome_oficial, regional, equipe
+            FROM {TABELA_AGENTES_FTE}
+            {where_cad}
+            ORDER BY regional ASC, equipe ASC, nome_oficial ASC
+            """,
+            params_cad,
+        ).fetchall()
+
+        visitas_rows = con.execute(
+            f"""
+            SELECT
+                agente_oficial_norm,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_trabalhados
+            FROM {VIEW_VISITAS_FTE}
+            {where_vis}
+            {"AND" if where_vis else "WHERE"} agente_cadastrado = TRUE
+            GROUP BY agente_oficial_norm
+            """,
+            params_vis,
+        ).fetchall()
+
+        fora_rows = con.execute(
+            f"""
+            SELECT
+                MIN(agente_original) AS agente_original,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS vendas
+            FROM {VIEW_VISITAS_FTE}
+            {where_vis}
+            {"AND" if where_vis else "WHERE"} agente_cadastrado = FALSE
+            GROUP BY agente_norm
+            ORDER BY total_visitas DESC, agente_original ASC
+            """,
+            params_vis,
+        ).fetchall()
+
+    mapa_vis = {
+        str(r[0]): {
+            "total_visitas": int(r[1] or 0),
+            "vendas": int(r[2] or 0),
+            "ausente": int(r[3] or 0),
+            "recusa": int(r[4] or 0),
+            "fraude": int(r[5] or 0),
+            "outros": int(r[6] or 0),
+            "dias_trabalhados": int(r[7] or 0),
+        }
+        for r in visitas_rows
+        if r[0]
+    }
+
+    todos_agentes_completo: list[dict[str, Any]] = []
+    por_eq_map: dict[tuple[str, str], dict[str, Any]] = {}
+    por_reg_map: dict[str, dict[str, Any]] = {}
+
+    for norm, nome_of, reg, eq in agentes_rows:
+        st = mapa_vis.get(str(norm), {})
+        tot = int(st.get("total_visitas", 0))
+        ven = int(st.get("vendas", 0))
+        aus = int(st.get("ausente", 0))
+        rec = int(st.get("recusa", 0))
+        fra = int(st.get("fraude", 0))
+        out = int(st.get("outros", 0))
+        dias = int(st.get("dias_trabalhados", 0))
+
+        pct_meta = _taxa_pct(tot, meta_eff, casas=1) if meta_eff > 0 else (100.0 if tot >= 0 else 0.0)
+        bateu = tot >= meta_eff
+        faltante = max(0, meta_eff - tot)
+        excedente = max(0, tot - meta_eff)
+        media_dia = round(tot / dias, 2) if dias > 0 else 0.0
+
+        item_ag = {
+            "agente_oficial": str(nome_of),
+            "regional": str(reg),
+            "equipe": str(eq),
+            "total_visitas": tot,
+            "vendas": ven,
+            "ausente": aus,
+            "recusa": rec,
+            "fraude": fra,
+            "outros": out,
+            "taxa_conversao_pct": _taxa_pct(ven, tot),
+            "meta": meta_eff,
+            "percentual_atingido": pct_meta,
+            "saldo_faltante": faltante,
+            "excedente": excedente,
+            "bateu_meta": bateu,
+            "dias_trabalhados": dias,
+            "media_diaria_visitas": media_dia,
+        }
+        todos_agentes_completo.append(item_ag)
+
+        eq_b = por_eq_map.setdefault(
+            (str(reg), str(eq)),
+            {
+                "equipe": str(eq),
+                "regional": str(reg),
+                "agentes_cadastrados": 0,
+                "agentes_ativos": 0,
+                "agentes_bateram_meta": 0,
+                "total_visitas": 0,
+                "vendas": 0,
+                "ausente": 0,
+                "recusa": 0,
+                "fraude": 0,
+                "outros": 0,
+            },
+        )
+        eq_b["agentes_cadastrados"] += 1
+        if tot > 0:
+            eq_b["agentes_ativos"] += 1
+        if bateu:
+            eq_b["agentes_bateram_meta"] += 1
+        eq_b["total_visitas"] += tot
+        eq_b["vendas"] += ven
+        eq_b["ausente"] += aus
+        eq_b["recusa"] += rec
+        eq_b["fraude"] += fra
+        eq_b["outros"] += out
+
+        reg_b = por_reg_map.setdefault(
+            str(reg),
+            {
+                "regional": str(reg),
+                "equipes_set": set(),
+                "agentes_cadastrados": 0,
+                "agentes_ativos": 0,
+                "agentes_bateram_meta": 0,
+                "total_visitas": 0,
+                "vendas": 0,
+                "ausente": 0,
+                "recusa": 0,
+                "fraude": 0,
+                "outros": 0,
+            },
+        )
+        reg_b["equipes_set"].add(str(eq))
+        reg_b["agentes_cadastrados"] += 1
+        if tot > 0:
+            reg_b["agentes_ativos"] += 1
+        if bateu:
+            reg_b["agentes_bateram_meta"] += 1
+        reg_b["total_visitas"] += tot
+        reg_b["vendas"] += ven
+        reg_b["ausente"] += aus
+        reg_b["recusa"] += rec
+        reg_b["fraude"] += fra
+        reg_b["outros"] += out
+
+    todos_agentes_completo.sort(
+        key=lambda x: (-x["total_visitas"], -x["percentual_atingido"], x["agente_oficial"])
+    )
+    bateram = [a for a in todos_agentes_completo if a["bateu_meta"]]
+    nao_bateram_completo = [a for a in todos_agentes_completo if not a["bateu_meta"]]
+    total_zerados = sum(1 for a in todos_agentes_completo if a["total_visitas"] == 0)
+
+    todos_exibidos = (
+        todos_agentes_completo
+        if incluir_zerados
+        else [a for a in todos_agentes_completo if a["total_visitas"] > 0]
+    )
+    nao_bateram_exibidos = (
+        nao_bateram_completo
+        if incluir_zerados
+        else [a for a in nao_bateram_completo if a["total_visitas"] > 0]
+    )
+
+    por_equipe: list[dict[str, Any]] = []
+    for item in por_eq_map.values():
+        meta_eq = meta_eff * item["agentes_cadastrados"]
+        tot = item["total_visitas"]
+        pct = _taxa_pct(tot, meta_eq, casas=1) if meta_eq > 0 else (100.0 if tot >= 0 else 0.0)
+        por_equipe.append(
+            {
+                **item,
+                "taxa_conversao_pct": _taxa_pct(item["vendas"], tot),
+                "meta_equipe": meta_eq,
+                "percentual_atingido": pct,
+                "saldo_faltante": max(0, meta_eq - tot),
+                "excedente": max(0, tot - meta_eq),
+                "bateu_meta": tot >= meta_eq,
+            }
+        )
+    por_equipe.sort(key=lambda e: (-e["percentual_atingido"], -e["total_visitas"], e["equipe"]))
+
+    por_regional: list[dict[str, Any]] = []
+    for item in por_reg_map.values():
+        meta_reg = meta_eff * item["agentes_cadastrados"]
+        tot = item["total_visitas"]
+        pct = _taxa_pct(tot, meta_reg, casas=1) if meta_reg > 0 else (100.0 if tot >= 0 else 0.0)
+        por_regional.append(
+            {
+                "regional": item["regional"],
+                "equipes_cadastradas": len(item["equipes_set"]),
+                "agentes_cadastrados": item["agentes_cadastrados"],
+                "agentes_ativos": item["agentes_ativos"],
+                "agentes_bateram_meta": item["agentes_bateram_meta"],
+                "total_visitas": tot,
+                "vendas": item["vendas"],
+                "ausente": item["ausente"],
+                "recusa": item["recusa"],
+                "fraude": item["fraude"],
+                "outros": item["outros"],
+                "taxa_conversao_pct": _taxa_pct(item["vendas"], tot),
+                "meta_regional": meta_reg,
+                "percentual_atingido": pct,
+                "saldo_faltante": max(0, meta_reg - tot),
+                "excedente": max(0, tot - meta_reg),
+                "bateu_meta": tot >= meta_reg,
+            }
+        )
+    por_regional.sort(key=lambda r: (-r["percentual_atingido"], -r["total_visitas"], r["regional"]))
+
+    fora_periodo = [
+        {
+            "agente": str(r[0]),
+            "total_visitas": int(r[1] or 0),
+            "vendas": int(r[2] or 0),
+        }
+        for r in fora_rows
+    ]
+
+    total_vis_cad = sum(a["total_visitas"] for a in todos_agentes_completo)
+    total_ven_cad = sum(a["vendas"] for a in todos_agentes_completo)
+    total_vis_periodo = total_vis_cad + sum(f["total_visitas"] for f in fora_periodo)
+    total_ven_periodo = total_ven_cad + sum(f["vendas"] for f in fora_periodo)
+    total_avaliados = len(todos_agentes_completo)
+
+    return {
+        "encontrado": total_avaliados > 0,
+        "meta_por_agente": meta_eff,
+        "agrupar_por": agrup_norm,
+        "incluir_zerados": bool(incluir_zerados),
+        "total_visitas_periodo": total_vis_periodo,
+        "total_vendas_periodo": total_ven_periodo,
+        "taxa_conversao_periodo_pct": _taxa_pct(total_ven_periodo, total_vis_periodo),
+        "total_agentes_avaliados": total_avaliados,
+        "total_bateram_meta": len(bateram),
+        "total_nao_bateram_meta": len(nao_bateram_completo),
+        "total_zerados": total_zerados,
+        "taxa_atingimento_agentes_pct": _taxa_pct(len(bateram), total_avaliados, casas=1),
+        "bateram_meta": bateram,
+        "nao_bateram_meta": nao_bateram_exibidos,
+        "todos_agentes": todos_exibidos,
+        "por_equipe": por_equipe,
+        "por_regional": por_regional,
+        "agentes_fora_lista_no_periodo": fora_periodo,
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+def consultar_ritmo_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    granularidade: str = "ambos",
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    agente: str | None = None,
+) -> dict[str, Any]:
+    """Calcula ritmo diário, horário (via DATAHORAFIM) e por dia da semana no contrato FTE."""
+    gran = normalizar_nome_fte(granularidade or "ambos").lower()
+    if gran not in {"diario", "horario", "ambos"}:
+        raise ValueError("`granularidade` deve ser 'diario', 'horario' ou 'ambos'.")
+
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        where_sql, params, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+            agente=agente,
+        )
+
+        tot_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS total_vendas,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_com_producao
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        dias_rows = con.execute(
+            f"""
+            SELECT
+                data_iso,
+                MIN(dia_semana) AS dia_semana,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT agente_norm) AS agentes_ativos
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            {"AND" if where_sql else "WHERE"} data_iso IS NOT NULL AND data_iso <> ''
+            GROUP BY data_iso
+            ORDER BY data_iso ASC
+            """,
+            params,
+        ).fetchall()
+
+        horas_rows = con.execute(
+            f"""
+            SELECT
+                hora_cheia,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT agente_norm) AS agentes_ativos
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            {"AND" if where_sql else "WHERE"} hora_cheia IS NOT NULL
+            GROUP BY hora_cheia
+            ORDER BY hora_cheia ASC
+            """,
+            params,
+        ).fetchall()
+
+        dsem_rows = con.execute(
+            f"""
+            SELECT
+                dia_semana,
+                {_ORDEM_DIAS_SEMANA_SQL} AS ord_dia,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS vendas,
+                COUNT(DISTINCT data_iso) AS qtd_datas
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            {"AND" if where_sql else "WHERE"} dia_semana IS NOT NULL AND dia_semana <> ''
+            GROUP BY dia_semana, ord_dia
+            ORDER BY ord_dia ASC
+            """,
+            params,
+        ).fetchall()
+
+    total_visitas = int(tot_row[0] or 0)
+    total_vendas = int(tot_row[1] or 0)
+    dias_prod = int(tot_row[2] or 0)
+
+    por_dia = []
+    for data_iso, dsem, tot, ven, aus, rec, fra, out, ags in dias_rows:
+        tot_i = int(tot or 0)
+        ven_i = int(ven or 0)
+        ags_i = int(ags or 0)
+        por_dia.append(
+            {
+                "data_iso": str(data_iso),
+                "dia_semana": str(dsem or ""),
+                "total_visitas": tot_i,
+                "vendas": ven_i,
+                "ausente": int(aus or 0),
+                "recusa": int(rec or 0),
+                "fraude": int(fra or 0),
+                "outros": int(out or 0),
+                "taxa_conversao_pct": _taxa_pct(ven_i, tot_i),
+                "agentes_ativos": ags_i,
+                "media_por_agente": round(tot_i / ags_i, 2) if ags_i > 0 else 0.0,
+            }
+        )
+
+    por_hora = []
+    for hora_cheia, tot, ven, aus, rec, fra, out, ags in horas_rows:
+        hh = int(hora_cheia)
+        tot_i = int(tot or 0)
+        ven_i = int(ven or 0)
+        por_hora.append(
+            {
+                "hora_cheia": hh,
+                "hora_rotulo": f"{hh:02d}h",
+                "total_visitas": tot_i,
+                "vendas": ven_i,
+                "ausente": int(aus or 0),
+                "recusa": int(rec or 0),
+                "fraude": int(fra or 0),
+                "outros": int(out or 0),
+                "taxa_conversao_pct": _taxa_pct(ven_i, tot_i),
+                "agentes_ativos": int(ags or 0),
+            }
+        )
+
+    por_dia_semana = []
+    for dsem, _, tot, ven, qtd_datas in dsem_rows:
+        tot_i = int(tot or 0)
+        ven_i = int(ven or 0)
+        qd = int(qtd_datas or 0)
+        por_dia_semana.append(
+            {
+                "dia_semana": str(dsem),
+                "total_visitas": tot_i,
+                "vendas": ven_i,
+                "taxa_conversao_pct": _taxa_pct(ven_i, tot_i),
+                "qtd_datas": qd,
+                "media_visitas_por_data": round(tot_i / qd, 2) if qd > 0 else 0.0,
+            }
+        )
+
+    dia_pico = max(por_dia, key=lambda x: x["total_visitas"]) if por_dia else None
+    hora_pico = max(por_hora, key=lambda x: x["total_visitas"]) if por_hora else None
+
+    return {
+        "encontrado": total_visitas > 0,
+        "granularidade": gran,
+        "total_visitas": total_visitas,
+        "total_vendas": total_vendas,
+        "taxa_conversao_pct": _taxa_pct(total_vendas, total_visitas),
+        "dias_com_producao": dias_prod,
+        "media_visitas_por_dia": round(total_visitas / dias_prod, 2) if dias_prod > 0 else 0.0,
+        "media_vendas_por_dia": round(total_vendas / dias_prod, 2) if dias_prod > 0 else 0.0,
+        "dia_pico": dia_pico,
+        "hora_pico": hora_pico,
+        "por_dia": por_dia if gran in {"diario", "ambos"} else [],
+        "por_hora": por_hora if gran in {"horario", "ambos"} else [],
+        "por_dia_semana": por_dia_semana,
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+def comparar_periodos_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio_base: str | None = None,
+    data_fim_base: str | None = None,
+    data_inicio_comparado: str | None = None,
+    data_fim_comparado: str | None = None,
+    regional: str | None = None,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    """Compara dois períodos/datas no contrato FTE (padrão: penúltima vs. última data)."""
+    limite = max(1, min(int(top_n or 10), 50))
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        datas_disp = _obter_datas_disponiveis_con(con)
+        if not datas_disp:
+            return {
+                "encontrado": False,
+                "erro": "Nenhuma visita com data válida carregada na base FTE.",
+                "datas_disponiveis": [],
+            }
+
+        todos_vazios = not any([data_inicio_base, data_fim_base, data_inicio_comparado, data_fim_comparado])
+        if todos_vazios:
+            if len(datas_disp) < 2:
+                return {
+                    "encontrado": False,
+                    "erro": (
+                        f"A base possui apenas 1 data ({datas_disp[0]}). Para comparar dois períodos "
+                        "ou dias, carregue relatórios de pelo menos duas datas distintas."
+                    ),
+                    "datas_disponiveis": datas_disp,
+                }
+            di_base = df_base = datas_disp[-2]
+            di_comp = df_comp = datas_disp[-1]
+        else:
+            di_base = _normalizar_data_filtro_fte(data_inicio_base, datas_disp)
+            df_base = _normalizar_data_filtro_fte(data_fim_base, datas_disp) or di_base
+            di_base = di_base or df_base
+            di_comp = _normalizar_data_filtro_fte(data_inicio_comparado, datas_disp)
+            df_comp = _normalizar_data_filtro_fte(data_fim_comparado, datas_disp) or di_comp
+            di_comp = di_comp or df_comp
+            if not di_base or not df_base or not di_comp or not df_comp:
+                raise ValueError(
+                    "Informe datas para os dois períodos (base e comparado) ou omita todas para comparar as duas últimas datas."
+                )
+
+        def _resumir_periodo(d_ini: str, d_fim: str) -> dict[str, Any]:
+            w_sql, params, _ = _construir_where_visitas_fte(
+                con,
+                data_inicio=d_ini,
+                data_fim=d_fim,
+                regional=regional,
+            )
+            row = con.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS total_visitas,
+                    SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                    SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                    SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                    SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                    SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                    COUNT(DISTINCT agente_norm) AS agentes_ativos,
+                    COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_ativos
+                FROM {VIEW_VISITAS_FTE}
+                {w_sql}
+                """,
+                params,
+            ).fetchone()
+            tot = int(row[0] or 0)
+            ven = int(row[1] or 0)
+            return {
+                "data_inicio": d_ini,
+                "data_fim": d_fim,
+                "rotulo": d_ini if d_ini == d_fim else f"{d_ini} a {d_fim}",
+                "total_visitas": tot,
+                "vendas": ven,
+                "ausente": int(row[2] or 0),
+                "recusa": int(row[3] or 0),
+                "fraude": int(row[4] or 0),
+                "outros": int(row[5] or 0),
+                "taxa_conversao_pct": _taxa_pct(ven, tot),
+                "agentes_ativos": int(row[6] or 0),
+                "dias_ativos": int(row[7] or 0),
+            }
+
+        def _agrupar_periodo(d_ini: str, d_fim: str, col_grupo: str) -> dict[str, dict[str, int]]:
+            w_sql, params, _ = _construir_where_visitas_fte(
+                con,
+                data_inicio=d_ini,
+                data_fim=d_fim,
+                regional=regional,
+            )
+            if col_grupo == "tipo_apontamento":
+                expr_g = "UPPER(COALESCE(NULLIF(TRIM(tipo_apontamento), ''), '(Não informado)'))"
+                expr_r = "MODE(COALESCE(NULLIF(TRIM(tipo_apontamento), ''), '(Não informado)'))"
+            elif col_grupo == "agente":
+                expr_g = "agente_oficial"
+                expr_r = "agente_oficial"
+            else:
+                expr_g = f"COALESCE(NULLIF(TRIM({col_grupo}), ''), 'SEM CADASTRO')"
+                expr_r = expr_g
+            rows = con.execute(
+                f"""
+                SELECT
+                    {expr_g} AS chave,
+                    {expr_r} AS rotulo,
+                    MIN(regional) AS regional,
+                    MIN(equipe) AS equipe,
+                    COUNT(*) AS total_visitas,
+                    SUM(CASE WHEN eh_venda THEN 1 ELSE 0 END) AS vendas
+                FROM {VIEW_VISITAS_FTE}
+                {w_sql}
+                GROUP BY {expr_g}
+                """,
+                params,
+            ).fetchall()
+            return {
+                str(r[0]): {
+                    "rotulo": str(r[1]),
+                    "regional": str(r[2] or ""),
+                    "equipe": str(r[3] or ""),
+                    "total_visitas": int(r[4] or 0),
+                    "vendas": int(r[5] or 0),
+                }
+                for r in rows
+            }
+
+        p_base = _resumir_periodo(di_base, df_base)
+        p_comp = _resumir_periodo(di_comp, df_comp)
+
+        reg_base = _agrupar_periodo(di_base, df_base, "regional")
+        reg_comp = _agrupar_periodo(di_comp, df_comp, "regional")
+        eq_base = _agrupar_periodo(di_base, df_base, "equipe")
+        eq_comp = _agrupar_periodo(di_comp, df_comp, "equipe")
+        ag_base = _agrupar_periodo(di_base, df_base, "agente")
+        ag_comp = _agrupar_periodo(di_comp, df_comp, "agente")
+        ap_base = _agrupar_periodo(di_base, df_base, "tipo_apontamento")
+        ap_comp = _agrupar_periodo(di_comp, df_comp, "tipo_apontamento")
+
+    def _montar_deltas(
+        mapa_b: dict[str, dict[str, Any]],
+        mapa_c: dict[str, dict[str, Any]],
+        campo_nome: str,
+        incluir_equipe: bool = False,
+    ) -> list[dict[str, Any]]:
+        chaves = sorted(set(mapa_b.keys()) | set(mapa_c.keys()))
+        lista: list[dict[str, Any]] = []
+        for k in chaves:
+            b = mapa_b.get(k, {})
+            c = mapa_c.get(k, {})
+            vb = int(b.get("total_visitas", 0))
+            vc = int(c.get("total_visitas", 0))
+            ven_b = int(b.get("vendas", 0))
+            ven_c = int(c.get("vendas", 0))
+            item: dict[str, Any] = {
+                campo_nome: c.get("rotulo") or b.get("rotulo") or k,
+                "visitas_base": vb,
+                "visitas_comparado": vc,
+                "delta_visitas": vc - vb,
+                "variacao_visitas_pct": _variacao_pct_fte(vb, vc),
+                "vendas_base": ven_b,
+                "vendas_comparado": ven_c,
+                "delta_vendas": ven_c - ven_b,
+            }
+            reg_val = c.get("regional") or b.get("regional")
+            if reg_val and campo_nome != "regional":
+                item["regional"] = reg_val
+            if incluir_equipe:
+                item["equipe"] = c.get("equipe") or b.get("equipe") or ""
+            lista.append(item)
+        return lista
+
+    deltas_reg = sorted(
+        _montar_deltas(reg_base, reg_comp, "regional"),
+        key=lambda x: (-abs(x["delta_visitas"]), x["regional"]),
+    )
+    deltas_eq = _montar_deltas(eq_base, eq_comp, "equipe")
+    deltas_ag = _montar_deltas(ag_base, ag_comp, "agente", incluir_equipe=True)
+    deltas_ap = sorted(
+        _montar_deltas(ap_base, ap_comp, "tipo_apontamento"),
+        key=lambda x: (-abs(x["delta_visitas"]), x["tipo_apontamento"]),
+    )[:limite]
+
+    altas_eq = sorted(
+        [x for x in deltas_eq if x["delta_visitas"] > 0],
+        key=lambda x: (-x["delta_visitas"], x["equipe"]),
+    )[:limite]
+    quedas_eq = sorted(
+        [x for x in deltas_eq if x["delta_visitas"] < 0],
+        key=lambda x: (x["delta_visitas"], x["equipe"]),
+    )[:limite]
+
+    altas_ag = sorted(
+        [x for x in deltas_ag if x["delta_visitas"] > 0],
+        key=lambda x: (-x["delta_visitas"], x["agente"]),
+    )[:limite]
+    quedas_ag = sorted(
+        [x for x in deltas_ag if x["delta_visitas"] < 0],
+        key=lambda x: (x["delta_visitas"], x["agente"]),
+    )[:limite]
+
+    variacao_geral = {
+        "delta_visitas": p_comp["total_visitas"] - p_base["total_visitas"],
+        "variacao_visitas_pct": _variacao_pct_fte(p_base["total_visitas"], p_comp["total_visitas"]),
+        "delta_vendas": p_comp["vendas"] - p_base["vendas"],
+        "variacao_vendas_pct": _variacao_pct_fte(p_base["vendas"], p_comp["vendas"]),
+        "delta_conversao_pp": round(p_comp["taxa_conversao_pct"] - p_base["taxa_conversao_pct"], 2),
+        "delta_ausente": p_comp["ausente"] - p_base["ausente"],
+        "delta_recusa": p_comp["recusa"] - p_base["recusa"],
+        "delta_fraude": p_comp["fraude"] - p_base["fraude"],
+        "delta_outros": p_comp["outros"] - p_base["outros"],
+        "delta_agentes_ativos": p_comp["agentes_ativos"] - p_base["agentes_ativos"],
+    }
+
+    return {
+        "encontrado": (p_base["total_visitas"] + p_comp["total_visitas"]) > 0,
+        "datas_disponiveis": datas_disp,
+        "regional_filtro": regional,
+        "periodo_base": p_base,
+        "periodo_comparado": p_comp,
+        "variacao_geral": variacao_geral,
+        "por_regional": deltas_reg,
+        "maiores_altas_equipes": altas_eq,
+        "maiores_quedas_equipes": quedas_eq,
+        "maiores_altas_agentes": altas_ag,
+        "maiores_quedas_agentes": quedas_ag,
+        "variacao_tipos_apontamento": deltas_ap,
+    }
+
+
+def consultar_ranking_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    nivel: str = "equipe",
+    metrica: str = "total_visitas",
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    regional: str | None = None,
+    equipe: str | None = None,
+    top_n: int = 15,
+    ordem: str = "desc",
+) -> dict[str, Any]:
+    """Gera ranking determinístico por regional, equipe, agente ou município."""
+    nivel_chave = normalizar_nome_fte(nivel or "equipe").lower().replace(" ", "_")
+    nivel_canon = _ALIASES_NIVEL_RANKING_FTE.get(nivel_chave)
+    if not nivel_canon:
+        raise ValueError(
+            f"Nível de ranking inválido: '{nivel}'. Use: {', '.join(NIVEIS_RANKING_FTE_PERMITIDOS)}."
+        )
+
+    met_chave = normalizar_nome_fte(metrica or "total_visitas").lower().replace(" ", "_")
+    met_canon = _ALIASES_METRICA_RANKING_FTE.get(met_chave)
+    if not met_canon:
+        raise ValueError(
+            f"Métrica de ranking inválida: '{metrica}'. Use: {', '.join(METRICAS_RANKING_FTE_PERMITIDAS)}."
+        )
+
+    ord_norm = normalizar_nome_fte(ordem or "desc").lower()
+    if ord_norm not in {"desc", "asc"}:
+        ord_norm = "desc"
+    limite = max(1, min(int(top_n or 15), 100))
+
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "encontrado": False,
+            "erro": "Banco FTE ainda não inicializado.",
+        }
+
+    if nivel_canon == "regional":
+        expr_nome = "COALESCE(NULLIF(TRIM(regional), ''), 'SEM CADASTRO')"
+        extra_cols = ""
+    elif nivel_canon == "equipe":
+        expr_nome = "COALESCE(NULLIF(TRIM(equipe), ''), 'SEM CADASTRO')"
+        extra_cols = ", MIN(regional) AS regional"
+    elif nivel_canon == "agente":
+        expr_nome = "agente_oficial"
+        extra_cols = ", MIN(regional) AS regional, MIN(equipe) AS equipe"
+    else:
+        expr_nome = "COALESCE(NULLIF(TRIM(municipio), ''), '(Não informado)')"
+        extra_cols = ""
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        where_sql, params, filtros_apl = _construir_where_visitas_fte(
+            con,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+        )
+
+        rows = con.execute(
+            f"""
+            SELECT
+                {expr_nome} AS nome,
+                COUNT(*) AS total_visitas,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_trabalhados
+                {extra_cols}
+            FROM {VIEW_VISITAS_FTE}
+            {where_sql}
+            GROUP BY {expr_nome}
+            """,
+            params,
+        ).fetchall()
+
+    total_geral = sum(int(r[1] or 0) for r in rows)
+    itens_brutos: list[dict[str, Any]] = []
+    for r in rows:
+        tot = int(r[1] or 0)
+        ven = int(r[2] or 0)
+        dias = int(r[7] or 0)
+        item: dict[str, Any] = {
+            "nome": str(r[0]),
+            "total_visitas": tot,
+            "vendas": ven,
+            "ausente": int(r[3] or 0),
+            "recusa": int(r[4] or 0),
+            "fraude": int(r[5] or 0),
+            "outros": int(r[6] or 0),
+            "taxa_conversao_pct": _taxa_pct(ven, tot),
+            "participacao_pct": _taxa_pct(tot, total_geral),
+            "dias_trabalhados": dias,
+            "media_diaria_visitas": round(tot / dias, 2) if dias > 0 else 0.0,
+        }
+        if nivel_canon == "equipe":
+            item["regional"] = str(r[8] or "")
+        elif nivel_canon == "agente":
+            item["regional"] = str(r[8] or "")
+            item["equipe"] = str(r[9] or "")
+        itens_brutos.append(item)
+
+    reverso = ord_norm == "desc"
+    itens_ordenados = sorted(
+        itens_brutos,
+        key=lambda x: (-x[met_canon], -x["total_visitas"], x["nome"])
+        if reverso
+        else (x[met_canon], x["total_visitas"], x["nome"]),
+    )
+
+    itens_finais = []
+    for idx, item in enumerate(itens_ordenados[:limite], start=1):
+        itens_finais.append({"posicao": idx, **item})
+
+    return {
+        "encontrado": total_geral > 0,
+        "nivel": nivel_canon,
+        "metrica": met_canon,
+        "ordem": ord_norm,
+        "total_itens_distintos": len(itens_ordenados),
+        "total_visitas_geral": total_geral,
+        "itens": itens_finais,
+        "filtros_aplicados": filtros_apl,
+    }
+
+
+# -----------------------------------------------------------------------------
+# Text-to-SQL Seguro FTE (Somente Leitura + Whitelist AST + Blindagem LGPD)
+# -----------------------------------------------------------------------------
+def _validar_ast_sql_fte_recursivo(
+    no: Any,
+    ctes_em_escopo: frozenset[str],
+) -> None:
+    """Percorre a AST JSON do DuckDB aplicando lista branca estrita de objetos FTE e LGPD."""
+    if isinstance(no, list):
+        for item in no:
+            _validar_ast_sql_fte_recursivo(item, ctes_em_escopo)
+        return
+
+    if not isinstance(no, dict):
+        return
+
+    tipo = no.get("type")
+    classe = no.get("class")
+
+    if tipo == "SHOW_REF":
+        raise ErroSegurancaSQL(
+            "Comandos DESCRIBE, SUMMARIZE e SHOW não são permitidos. Utilize apenas SELECT ou WITH."
+        )
+
+    if tipo == "TABLE_FUNCTION":
+        fn_nome = str((no.get("function") or {}).get("function_name") or "desconhecida")
+        raise ErroSegurancaSQL(
+            f"Função de tabela '{fn_nome}' não é permitida por segurança. "
+            "Consulte apenas as views/tabelas analíticas FTE autorizadas."
+        )
+
+    if isinstance(tipo, str) and tipo.endswith("_NODE") and tipo not in TIPOS_NO_CONSULTA_SQL_PERMITIDOS:
+        raise ErroSegurancaSQL(f"Operação SQL '{tipo}' não é permitida. Utilize apenas SELECT/WITH.")
+
+    if classe == "FUNCTION" or tipo == "FUNCTION":
+        fn_nome = str(no.get("function_name") or "").strip().lower()
+        fn_schema = str(no.get("schema") or "").strip().lower()
+        fn_catalog = str(no.get("catalog") or "").strip().lower()
+        if fn_catalog or (fn_schema and fn_schema != "main"):
+            raise ErroSegurancaSQL(
+                f"Chamada de função qualificada por catálogo/schema externo ('{fn_catalog}.{fn_schema}.{fn_nome}') não é permitida."
+            )
+        if fn_nome in FUNCOES_SQL_PROIBIDAS or any(
+            fn_nome.startswith(pref) for pref in PREFIXOS_FUNCAO_SQL_PROIBIDOS
+        ):
+            raise ErroSegurancaSQL(
+                f"Função SQL '{fn_nome}' bloqueada por segurança (acesso externo ou metadados de sistema)."
+            )
+
+    if classe == "COLUMN_REF" or tipo == "COLUMN_REF":
+        nomes_col = no.get("column_names") or []
+        for nome_col in nomes_col:
+            col_lower = str(nome_col).strip().lower()
+            if col_lower in COLUNAS_LGPD_FTE_SQL_PROIBIDAS:
+                raise ErroSegurancaSQL(
+                    f"Acesso negado por política de privacidade (LGPD): a coluna '{col_lower}' "
+                    "contém dado pessoal/sensível ou coordenada restrita e nunca pode ser consultada pela IA."
+                )
+
+    if tipo == "BASE_TABLE":
+        catalog = str(no.get("catalog_name") or "").strip().lower()
+        schema = str(no.get("schema_name") or "").strip().lower()
+        tabela = str(no.get("table_name") or "").strip().lower()
+
+        if catalog:
+            raise ErroSegurancaSQL(f"Acesso a catálogo externo '{catalog}' não é permitido.")
+        if schema and schema != "main":
+            raise ErroSegurancaSQL(
+                f"Acesso ao schema '{schema}' não é permitido (apenas objetos analíticos do schema principal)."
+            )
+
+        eh_cte_local = (not schema) and (tabela in ctes_em_escopo)
+        if not eh_cte_local and tabela not in OBJETOS_SQL_ANALITICO_FTE_PERMITIDOS:
+            if tabela == TABELA_VISITAS_FTE:
+                raise ErroSegurancaSQL(
+                    "Acesso bloqueado por LGPD: a tabela bruta `visitas_fte` contém CPF/CNPJ, "
+                    "dados pessoais de moradores e coordenadas GPS. Consulte exclusivamente a view "
+                    "`vw_visitas_fte_enriquecida`."
+                )
+            permitidos_txt = ", ".join(sorted(OBJETOS_SQL_ANALITICO_FTE_PERMITIDOS))
+            raise ErroSegurancaSQL(
+                f"Objeto '{tabela}' não autorizado no contrato FTE. Objetos permitidos: {permitidos_txt}."
+            )
+
+    novo_escopo = set(ctes_em_escopo)
+    cte_map = no.get("cte_map")
+    if isinstance(cte_map, dict) and isinstance(cte_map.get("map"), list):
+        for entrada in cte_map["map"]:
+            if not isinstance(entrada, dict):
+                continue
+            nome_cte = str(entrada.get("key") or "").strip().lower()
+            if nome_cte == TABELA_VISITAS_FTE or nome_cte.startswith("_"):
+                raise ErroSegurancaSQL(
+                    f"Nome de CTE '{nome_cte}' reservado/proibido por segurança."
+                )
+            novo_escopo.add(nome_cte)
+            _validar_ast_sql_fte_recursivo(entrada.get("value"), frozenset(novo_escopo))
+
+    escopo_filhos = frozenset(novo_escopo)
+    for chave, valor in no.items():
+        if chave == "cte_map":
+            continue
+        _validar_ast_sql_fte_recursivo(valor, escopo_filhos)
+
+
+def validar_sql_analitico_fte(sql: str) -> str:
+    """Valida uma consulta SQL FTE em múltiplas camadas (lexical + AST DuckDB + LGPD).
+
+    Objetos permitidos: `vw_visitas_fte_enriquecida`, `agentes_fte`, `vw_agentes_fte_fora_lista`.
+    Bloqueia `visitas_fte`, colunas LGPD/GPS, DDL/DML, múltiplos comandos e I/O externo.
+    """
+    if not isinstance(sql, str) or not sql.strip():
+        raise ErroSegurancaSQL("A consulta SQL não pode estar vazia.")
+
+    sql_limpo = _limpar_cerca_markdown_sql(sql)
+    if len(sql_limpo) > MAX_TAMANHO_SQL_CARACTERES:
+        raise ErroSegurancaSQL(
+            f"Consulta SQL excede o tamanho máximo permitido ({MAX_TAMANHO_SQL_CARACTERES} caracteres)."
+        )
+
+    sem_strings = _remover_comentarios_e_strings_sql(sql_limpo).strip()
+    if not sem_strings:
+        raise ErroSegurancaSQL("A consulta SQL não contém instruções executáveis.")
+
+    if sem_strings.endswith(";"):
+        sem_strings = sem_strings[:-1].rstrip()
+        sql_limpo = re.sub(r";\s*$", "", sql_limpo).rstrip()
+    if ";" in sem_strings:
+        raise ErroSegurancaSQL("Múltiplos comandos SQL separados por ';' não são permitidos.")
+
+    m_inicio = re.match(r"^\s*([A-Za-z_]+)\b", sem_strings)
+    primeiro_token = m_inicio.group(1).lower() if m_inicio else ""
+    if primeiro_token not in {"select", "with"}:
+        raise ErroSegurancaSQL(
+            f"Comando '{primeiro_token or 'desconhecido'}' não permitido. "
+            "Apenas consultas de leitura iniciadas com SELECT ou WITH são aceitas."
+        )
+
+    tokens = {t.lower() for t in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", sem_strings)}
+    proibidos_encontrados = sorted(tokens & PALAVRAS_SQL_PROIBIDAS)
+    if proibidos_encontrados:
+        raise ErroSegurancaSQL(
+            f"Palavra-chave SQL proibida detectada: {', '.join(proibidos_encontrados).upper()}. "
+            "Apenas consultas SELECT/WITH de leitura são permitidas."
+        )
+
+    con_parser = duckdb.connect(":memory:", config={"enable_external_access": "false"})
+    try:
+        ast_json_str = con_parser.execute("SELECT json_serialize_sql(?)", [sql_limpo]).fetchone()[0]
+    except Exception as exc:
+        raise ErroSegurancaSQL(f"Não foi possível analisar a sintaxe SQL: {exc}") from exc
+    finally:
+        con_parser.close()
+
+    ast = json.loads(ast_json_str)
+    if ast.get("error"):
+        msg = str(ast.get("error_message") or "Erro de sintaxe SQL.")
+        if "only select statements" in msg.lower():
+            raise ErroSegurancaSQL(
+                "Apenas instruções SELECT/WITH são permitidas (comandos de escrita ou sistema bloqueados)."
+            )
+        raise ErroSegurancaSQL(f"Consulta SQL inválida: {msg}")
+
+    statements = ast.get("statements") or []
+    if len(statements) != 1:
+        raise ErroSegurancaSQL("Apenas uma única consulta SELECT por chamada é permitida.")
+
+    _validar_ast_sql_fte_recursivo(statements[0], frozenset())
+    return sql_limpo
+
+
+def consultar_sql_analitico_fte(
+    fonte: Path | str | duckdb.DuckDBPyConnection | None = None,
+    sql: str = "",
+    *,
+    limite_linhas: int = LIMITE_LINHAS_SQL_PADRAO,
+    timeout_segundos: float = TIMEOUT_SQL_ANALITICO_SEGUNDOS,
+) -> dict[str, Any]:
+    """Executa uma consulta DuckDB SQL somente leitura e LGPD-safe sobre as views FTE autorizadas."""
+    inicio = time.perf_counter()
+    try:
+        sql_validado = validar_sql_analitico_fte(sql)
+    except ErroSegurancaSQL as exc:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": True,
+            "erro": str(exc),
+            "sql_solicitado": str(sql or "").strip(),
+        }
+
+    alvo: Path | duckdb.DuckDBPyConnection = (
+        fonte if isinstance(fonte, duckdb.DuckDBPyConnection) else _resolver_caminho_banco_fte(fonte)
+    )
+    limite_efetivo = max(1, min(int(limite_linhas), LIMITE_LINHAS_SQL_MAXIMO))
+    timeout_efetivo = max(0.05, min(float(timeout_segundos), TIMEOUT_SQL_ANALITICO_MAXIMO_SEGUNDOS))
+
+    sql_encapsulado = (
+        f"SELECT * FROM (\n{sql_validado}\n) AS _consulta_analitica_fte\n"
+        f"LIMIT {limite_efetivo + 1}"
+    )
+
+    try:
+        with _usar_conexao_sql_segura(alvo) as con:
+            concluido = threading.Event()
+
+            def _watchdog_timeout() -> None:
+                if concluido.wait(timeout_efetivo):
+                    return
+                while not concluido.is_set():
+                    try:
+                        con.interrupt()
+                    except Exception:
+                        break
+                    if concluido.wait(0.05):
+                        break
+
+            watchdog = threading.Thread(target=_watchdog_timeout, daemon=True)
+            watchdog.start()
+            try:
+                cursor = con.execute(sql_encapsulado)
+                desc = cursor.description or []
+                colunas_brutas = [str(d[0]) for d in desc]
+                linhas_raw = cursor.fetchall()
+            finally:
+                concluido.set()
+                watchdog.join(timeout=1.0)
+    except duckdb.InterruptException:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": False,
+            "timeout_excedido": True,
+            "erro": (
+                f"A consulta excedeu o tempo máximo permitido ({timeout_efetivo:.1f}s) e foi interrompida. "
+                "Simplifique a consulta, adicione filtros (ex.: por data ou regional) ou agregue os dados."
+            ),
+            "sql_executado": sql_validado,
+        }
+    except Exception as exc:
+        return {
+            "encontrado": False,
+            "bloqueado_seguranca": False,
+            "erro": f"Erro ao executar consulta SQL analítica FTE: {exc}",
+            "sql_executado": sql_validado,
+        }
+
+    for col_bruta in colunas_brutas:
+        if col_bruta.strip().lower() in COLUNAS_LGPD_FTE_SQL_PROIBIDAS:
+            return {
+                "encontrado": False,
+                "bloqueado_seguranca": True,
+                "erro": (
+                    f"Bloqueio LGPD pós-execução: coluna restrita '{col_bruta}' detectada no resultado."
+                ),
+                "sql_executado": sql_validado,
+            }
+
+    truncado = len(linhas_raw) > limite_efetivo
+    linhas_finais = linhas_raw[:limite_efetivo]
+    colunas = _desambiguar_colunas_sql(colunas_brutas)
+
+    linhas_serializadas = [
+        {col: _serializar_valor_sql(val) for col, val in zip(colunas, row)}
+        for row in linhas_finais
+    ]
+
+    duracao_ms = round((time.perf_counter() - inicio) * 1000, 1)
+    return {
+        "encontrado": True,
+        "bloqueado_seguranca": False,
+        "sql_executado": sql_validado,
+        "limite_aplicado": limite_efetivo,
+        "colunas": colunas,
+        "total_linhas_retornadas": len(linhas_serializadas),
+        "truncado": truncado,
+        "duracao_ms": duracao_ms,
+        "linhas": linhas_serializadas,
+    }
