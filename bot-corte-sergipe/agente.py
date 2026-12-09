@@ -34,7 +34,32 @@ from banco import (
     listar_ciclos_banco,
     resumo_banco,
 )
-from config import MODO_CONTAGEM_UNICA, VEICULO_PADRAO
+from banco_fte import (
+    DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS,
+    METRICAS_RANKING_FTE_PERMITIDAS,
+    NIVEIS_RANKING_FTE_PERMITIDOS,
+    avaliar_metas_fte,
+    comparar_periodos_fte,
+    consultar_detalhamento_campo_fte,
+    consultar_producao_categorias_fte,
+    consultar_ranking_fte,
+    consultar_ritmo_fte,
+    consultar_sql_analitico_fte,
+    contar_agentes_equipes_fte,
+    listar_periodos_fte,
+    normalizar_nome_fte,
+    resumo_banco_fte,
+)
+from config import META_AGENTE_FTE_PADRAO, MODO_CONTAGEM_UNICA, VEICULO_PADRAO
+from contratos import (
+    CONTRATO_CORTE,
+    CONTRATO_FTE,
+    descrever_capacidades_ausentes,
+    mensagem_capacidade_ausente,
+    obter_contrato,
+    validar_contrato_id,
+    verificar_capacidade,
+)
 from dados import (
     DIMENSOES_GRAFICO_PERMITIDAS,
     avaliar_metas,
@@ -51,6 +76,11 @@ from graficos import (
     TIPOS_GRAFICO_VALIDOS,
     gerar_especificacao_grafico,
     gerar_grafico_dinamico_sql,
+)
+from graficos_fte import (
+    TIPOS_GRAFICO_FTE_VALIDOS,
+    gerar_especificacao_grafico_fte,
+    gerar_grafico_dinamico_sql_fte,
 )
 
 MODELO_PADRAO: str = "gemini-4-hydrogen"
@@ -145,6 +175,98 @@ def montar_atalhos_executivos(
                 f"Mostre o tempo médio de atendimento, deslocamento e taxa de SLA por dia da semana "
                 f"no ciclo {ciclo_ultimo} com um gráfico dinâmico."
             ),
+        },
+    ]
+    return atalhos_executivos, atalhos_visuais
+
+
+def montar_atalhos_executivos_fte(
+    resumo_fte: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Monta atalhos executivos e visuais adaptados às datas carregadas no contrato FTE."""
+    datas = list((resumo_fte or {}).get("datas_disponiveis") or [])
+    data_ultima = datas[-1] if datas else "última data"
+    data_anterior = datas[-2] if len(datas) >= 2 else None
+
+    if data_anterior:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo FTE",
+                "pergunta": (
+                    f"Faça um resumo executivo da operação FTE na data {data_ultima} "
+                    "(visitas, 5 categorias, vendas e taxa de conversão %, desempenho por regional "
+                    f"e comparativo frente a {data_anterior})."
+                ),
+            },
+            {
+                "rotulo": "🔄 Comparar datas recentes",
+                "pergunta": (
+                    f"Compare {data_ultima} com {data_anterior} no FTE: variação de visitas, "
+                    "vendas, conversão %, maiores altas e quedas por equipe e apontamentos."
+                ),
+            },
+            {
+                "rotulo": "🏆 Ranking de equipes e vendas",
+                "pergunta": (
+                    "Mostre o ranking das equipes por total de visitas, vendas (Se Liga - Recadastro) "
+                    "e taxa de conversão %."
+                ),
+            },
+            {
+                "rotulo": "⚠️ Agentes fora da lista",
+                "pergunta": (
+                    "Quantos agentes, equipes e regionais estão cadastrados vs. ativos na base FTE "
+                    "e quais agentes estão fora da lista oficial?"
+                ),
+            },
+        ]
+    else:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo FTE",
+                "pergunta": (
+                    "Faça um resumo executivo completo da base FTE: total de visitas, "
+                    "distribuição nas 5 categorias, vendas (Se Liga - Recadastro), taxa de conversão % "
+                    "e desempenho por regional."
+                ),
+            },
+            {
+                "rotulo": "🏆 Ranking de equipes e vendas",
+                "pergunta": (
+                    "Mostre o ranking das equipes por total de visitas, vendas e taxa de conversão %."
+                ),
+            },
+            {
+                "rotulo": "🔎 1ª vs 3ª Visita e Imóveis",
+                "pergunta": (
+                    "Analise a produção e taxa de conversão por fase (1ª vs 3ª Visita) "
+                    "e por situação do imóvel (sit_imovel)."
+                ),
+            },
+            {
+                "rotulo": "⚠️ Agentes fora da lista",
+                "pergunta": (
+                    "Quantos agentes e equipes estão ativos e existem agentes fora da lista oficial?"
+                ),
+            },
+        ]
+
+    atalhos_visuais = [
+        {
+            "rotulo": "📈 5 Categorias & Conversão",
+            "pergunta": "Gere o gráfico das 5 categorias oficiais (Vendas, Ausente, Recusa, Fraude, Outros) e conversão %.",
+        },
+        {
+            "rotulo": "🎯 Panorama de Metas FTE",
+            "pergunta": "Quem bateu e quem não bateu a meta por agente e equipe? Gere também o gráfico de metas.",
+        },
+        {
+            "rotulo": "🕒 Ritmo por hora (DATAHORAFIM)",
+            "pergunta": "Mostre o ritmo horário de visitas por DATAHORAFIM com um gráfico.",
+        },
+        {
+            "rotulo": "🏙️ Visitas por município",
+            "pergunta": "Gere um gráfico das visitas por município mostrando onde há maior conversão em vendas.",
         },
     ]
     return atalhos_executivos, atalhos_visuais
@@ -892,6 +1014,611 @@ def _construir_executores(
     raise ValueError("É obrigatório informar `caminho_banco` (DuckDB) ou `df` (DataFrame).")
 
 
+# -----------------------------------------------------------------------------
+# Contrato FTE & Recadastro — Prompt, Capacidades e Ferramentas Dedicadas
+# -----------------------------------------------------------------------------
+_MAPA_TEMAS_CAPACIDADE_FTE: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "tem_faturamento",
+        ("faturamento", "receita", "dinheiro", "valor", "reais", "r$", "capex", "opex", "asd", "ticket", "preco"),
+    ),
+    (
+        "tem_sla",
+        ("sla", "prazo", "atraso", "janela"),
+    ),
+    (
+        "tem_duracao",
+        ("duracao", "tempo medio", "deslocamento", "tempo de atendimento"),
+    ),
+    (
+        "tem_veiculo",
+        ("veiculo", "moto", "carro", "frota"),
+    ),
+    (
+        "tem_ciclo_explicito",
+        ("ciclo",),
+    ),
+    (
+        "tem_gps",
+        ("gps", "coordenada", "latitude", "longitude", "mapa"),
+    ),
+    (
+        "tem_conversao_vendas",
+        ("venda", "conversao", "recadastro", "se liga"),
+    ),
+)
+
+
+def consultar_capacidades_contrato_fte(
+    capacidade_ou_tema: str | None = None,
+) -> dict[str, Any]:
+    """Informa de forma determinística quais métricas existem ou não existem na base FTE & Recadastro."""
+    perfil = obter_contrato(CONTRATO_FTE)
+    ausentes = descrever_capacidades_ausentes(perfil)
+    tema = normalizar_nome_fte(capacidade_ou_tema or "").lower()
+
+    capacidade_detectada: str | None = None
+    if tema:
+        if tema in perfil.capacidades.como_dict():
+            capacidade_detectada = tema
+        else:
+            for cap_id, palavras in _MAPA_TEMAS_CAPACIDADE_FTE:
+                if any(p in tema for p in palavras):
+                    capacidade_detectada = cap_id
+                    break
+
+    if capacidade_detectada is not None:
+        disponivel = verificar_capacidade(perfil, capacidade_detectada)
+        msg_ausente = mensagem_capacidade_ausente(perfil, capacidade_detectada)
+        return {
+            "contrato": perfil.nome,
+            "capacidade_consultada": capacidade_detectada,
+            "disponivel": disponivel,
+            "mensagem_amigavel": (
+                msg_ausente
+                if not disponivel
+                else f"O indicador '{capacidade_detectada}' está disponível na base FTE & Recadastro."
+            ),
+            "indicadores_disponiveis": list(perfil.metricas_disponiveis),
+        }
+
+    return {
+        "contrato": perfil.nome,
+        "capacidades": perfil.capacidades.como_dict(),
+        "nao_constam_na_base": ausentes,
+        "indicadores_disponiveis": list(perfil.metricas_disponiveis),
+    }
+
+
+SYSTEM_PROMPT_FTE: str = """Você é o assistente analítico operacional do contrato FTE & Recadastro (Se Liga) em Sergipe.
+
+Regras obrigatórias de conduta:
+1. Responda sempre em português do Brasil, de forma clara, objetiva, amigável e bem organizada (use listas ou tabelas Markdown quando houver múltiplos itens).
+2. NUNCA invente, estime ou faça contas de cabeça. Para qualquer número, contagem de visitas, vendas, conversão, metas ou rankings, você DEVE acionar as ferramentas disponíveis.
+3. Regras de negócio FTE (idênticas ao PAINEL FTE oficial):
+   - As 5 classificações oficiais são: `VENDAS` (`SE LIGA - RECADASTRO`), `AUSENTE`, `RECUSA`, `FRAUDE` e `OUTROS`.
+   - `Taxa de Conversão (%)` = `(VENDAS / Total de Visitas) * 100`.
+   - As metas são configuradas **por agente** (padrão `50`, editável pelo usuário em `config_fte.json`), e a meta proporcional de cada equipe/regional equivale a `meta_por_agente × agentes_cadastrados`.
+   - Quando existirem `agentes_fora_lista`, informe de forma transparente quantos registros vieram de agentes ainda não vinculados à lista oficial (`agentes_fte`).
+4. **Tratamento transparente e amigável de métricas que NÃO constam na base FTE:**
+   - Esta base **NÃO possui** **Faturamento em R$** (nem CAPEX/OPEX/ticket médio), **Controle de SLA**, **Duração individual de atendimento / tempo de deslocamento**, **Tipo de Veículo (Moto / Carro)** nem coluna explícita de **Ciclo operacional**.
+   - SEMPRE que o usuário perguntar sobre qualquer um desses itens (Faturamento/R$, SLA, duração, deslocamento, Moto/Carro ou ciclo), acione `consultar_capacidades_contrato_fte` (se necessário) e **informe com clareza e cordialidade que essa informação não consta na base do contrato FTE & Recadastro**, sugerindo imediatamente os indicadores equivalentes disponíveis (ex.: Total de Visitas, Vendas / Se Liga - Recadastro, Taxa de Conversão %, Atingimento de Meta por Agente, Ritmo Horário/Diário via `DATAHORAFIM` e recortes por Data/Período ou Arquivo). Nunca invente valores financeiros ou de SLA.
+5. **Hierarquia de ferramentas:**
+   - Priorize as ferramentas determinísticas dedicadas (`obter_resumo_base_fte`, `listar_periodos_fte`, `contar_agentes_equipes_fte`, `consultar_producao_categorias_fte`, `consultar_detalhamento_campo_fte`, `avaliar_metas_fte`, `consultar_ritmo_fte`, `comparar_periodos_fte`, `consultar_ranking_fte`, `consultar_capacidades_contrato_fte` e `gerar_grafico_fte`).
+   - Use `consultar_sql_analitico_fte` (ou `gerar_grafico_dinamico_fte` quando o usuário pedir gráfico livre/cruzado) para perguntas combinadas ad-hoc (ex.: conversão por município + fase, cruzamento `possui_hidrometro` × `matricula` × `sp_alvo_supressao`, evolução horária por regional, filtros múltiplos).
+6. **Segurança e LGPD inegociáveis:**
+   - Consulte EXCLUSIVAMENTE os objetos autorizados (`vw_visitas_fte_enriquecida`, `agentes_fte`, `vw_agentes_fte_fora_lista`) usando apenas `SELECT` ou `WITH ... SELECT` em DuckDB SQL.
+   - NUNCA acesse a tabela bruta `visitas_fte` nem colunas pessoais/sensíveis ou coordenadas (`ligacao`, `latitude`, `longitude`, `morador_cpf_cnpj_sl_rec`, `nome_morador_sl_rec`, `nome_mae_sl_rec`, `nome_pai_sl_rec`, `data_nascimento_sl_rec`, `telefone_celular_sl_rec`, `email_sl_rec`, `endereco_*`, `num_imovel_*`, `complemento_*`, `cep_*`, `num_hidrometro_*`, `observacao_*`).
+   - Se o usuário pedir CPF, nome de morador, telefone, endereço ou coordenada no chat, explique educadamente que esses dados são protegidos pela LGPD e bloqueados por arquitetura no Chatbot (coordenadas geoespaciais são tratadas localmente na visão Mapa & Rota do Dia).
+7. **Regras práticas de DuckDB SQL em `vw_visitas_fte_enriquecida`:**
+   - Principais colunas seguras: `nr_visita`, `nome_arquivo`, `agente_oficial`, `agente_original`, `regional`, `equipe`, `agente_cadastrado` (BOOL), `situacao`, `fase` (`'1° Visita'`/`'3° Visita'`), `data_visita` (DATE), `data_iso` (`'YYYY-MM-DD'`), `hora_str`, `hora_cheia` (INT `0..23`), `dia_semana`, `ts_ordem`, `tipo_apontamento`, `classificacao` (`'VENDAS'`, `'AUSENTE'`, `'RECUSA'`, `'FRAUDE'`, `'OUTROS'`), `eh_venda` (BOOL), `fraude_constatada`, `municipio`, `bairro`, `estado`, `sit_imovel`, `categoria_principal`, `qtd_economias`, `fonte_agua_propria`, `caixa_inspecao`, `possui_caixa_inspecao`, `matricula`, `possui_hidrometro`, `sit_hidrometro`, `abrigo_hidrometro`, `posicao_instal_hidrometro`, `sp_alvo_supressao`, `qualifica_entrevistado`, `tipo_domicilio`, `tipo_area`, `possui_caixa_correio`, `num_sala_quarto_leito`, `num_banheiro`, `num_moradores`, `negociacao`, `parcelamento`, `possui_gps` (BOOL).
+   - Atenção a `strip_accents`: use `strip_accents(COALESCE(municipio, '')) ILIKE '%aracaju%'` para evitar propagação de `NULL`.
+   - Para agrupar `tipo_apontamento` sem duplicar maiúsculas/minúsculas (`'Cliente Ausente'` vs `'CLIENTE AUSENTE'`), use `UPPER(TRIM(tipo_apontamento))` com `MODE(tipo_apontamento)`.
+   - Sempre agregue com `GROUP BY` e use `ORDER BY` + `LIMIT` adequado.
+"""
+
+
+DECLARACOES_FERRAMENTAS_FTE: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "obter_resumo_base_fte",
+        "description": (
+            "Retorna visão executiva rápida da base FTE & Recadastro carregada: total de visitas, "
+            "vendas, taxa de conversão %, contagem por classificação, datas disponíveis, agentes/equipes/regionais "
+            "cadastrados, agentes fora da lista e cobertura GPS."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "listar_periodos_fte",
+        "description": (
+            "Lista todas as datas (`YYYY-MM-DD`), resumo diário de visitas/vendas/conversão, "
+            "arquivos importados e regionais disponíveis na base FTE."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "contar_agentes_equipes_fte",
+        "description": (
+            "Conta agentes, equipes e regionais cadastradas em `agentes_fte` vs. ativas em campo "
+            "(no total ou filtrando por período/regional/equipe), incluindo agentes fora da lista oficial."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "data_inicio": {"type": "string", "description": "Data inicial opcional (YYYY-MM-DD, DD/MM/YYYY, 'última', 'anterior')."},
+                "data_fim": {"type": "string", "description": "Data final opcional (YYYY-MM-DD ou DD/MM/YYYY)."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional (ex.: 'Sul', 'Norte', 'Metropolitana')."},
+                "equipe": {"type": "string", "description": "Filtro opcional por nome/parte do nome da equipe."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_producao_categorias_fte",
+        "description": (
+            "Calcula o total de visitas, a distribuição pelas 5 categorias oficiais FTE "
+            "(VENDAS, AUSENTE, RECUSA, FRAUDE, OUTROS) e a Taxa de Conversão (%), "
+            "com filtros opcionais de período, regional, equipe, município, fase, agente ou arquivo."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "data_inicio": {"type": "string", "description": "Data inicial opcional (YYYY-MM-DD, DD/MM/YYYY, 'última', 'anterior')."},
+                "data_fim": {"type": "string", "description": "Data final opcional (YYYY-MM-DD ou DD/MM/YYYY)."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "municipio": {"type": "string", "description": "Filtro opcional de município."},
+                "fase": {"type": "string", "description": "Filtro opcional de fase (ex.: '1° Visita', '3° Visita')."},
+                "agente": {"type": "string", "description": "Filtro opcional por nome parcial do agente."},
+                "arquivo": {"type": "string", "description": "Filtro opcional por nome do arquivo de carga."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_detalhamento_campo_fte",
+        "description": (
+            "Detalha visitas, categorias e Taxa de Conversão % agrupados por uma dimensão operacional segura "
+            "(ex.: tipo_apontamento, fase, sit_imovel, matricula, possui_hidrometro, sp_alvo_supressao, "
+            "municipio, bairro, categoria_principal, fraude_constatada, regional, equipe, dia_semana, nome_arquivo)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dimensao": {
+                    "type": "string",
+                    "enum": list(DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS),
+                    "description": "Campo operacional para agrupamento.",
+                },
+                "data_inicio": {"type": "string", "description": "Data inicial opcional."},
+                "data_fim": {"type": "string", "description": "Data final opcional."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "classificacao": {
+                    "type": "string",
+                    "enum": ["VENDAS", "AUSENTE", "RECUSA", "FRAUDE", "OUTROS"],
+                    "description": "Filtro opcional por uma das 5 categorias oficiais.",
+                },
+                "top_n": {"type": "integer", "description": "Quantidade máxima de itens (padrão: 15)."},
+            },
+            "required": ["dimensao"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "avaliar_metas_fte",
+        "description": (
+            "Avalia quem bateu e quem não bateu a meta configurada por agente (e meta proporcional por equipe "
+            "e regional), retornando visitas, vendas, conversão %, percentual atingido, saldo faltante e dias trabalhados."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "data_inicio": {"type": "string", "description": "Data inicial opcional."},
+                "data_fim": {"type": "string", "description": "Data final opcional."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "incluir_zerados": {"type": "boolean", "description": "Se true (padrão), inclui agentes cadastrados com 0 visitas."},
+                "agrupar_por": {
+                    "type": "string",
+                    "enum": ["agente", "equipe", "regional"],
+                    "description": "Foco principal da avaliação (padrão: 'agente').",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_ritmo_fte",
+        "description": (
+            "Calcula ritmo diário, ritmo horário (hora cheia de DATAHORAFIM) e produtividade por dia da semana, "
+            "identificando dia e hora de pico e taxa de conversão por faixa."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "granularidade": {
+                    "type": "string",
+                    "enum": ["diario", "horario", "ambos"],
+                    "description": "Granularidade do retorno (padrão: 'ambos').",
+                },
+                "data_inicio": {"type": "string", "description": "Data inicial opcional."},
+                "data_fim": {"type": "string", "description": "Data final opcional."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "agente": {"type": "string", "description": "Filtro opcional por nome parcial de agente."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "comparar_periodos_fte",
+        "description": (
+            "Compara dois períodos ou duas datas no contrato FTE (por padrão penúltima vs. última data): "
+            "variação de visitas, vendas, conversão (p.p.), 5 categorias, regionais, maiores altas/quedas "
+            "por equipe e agente e apontamentos que mais variaram."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "data_inicio_base": {"type": "string", "description": "Data inicial do período base/anterior."},
+                "data_fim_base": {"type": "string", "description": "Data final do período base/anterior."},
+                "data_inicio_comparado": {"type": "string", "description": "Data inicial do período comparado/atual."},
+                "data_fim_comparado": {"type": "string", "description": "Data final do período comparado/atual."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "top_n": {"type": "integer", "description": "Quantidade máxima de itens nos rankings de variação (padrão: 10)."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_ranking_fte",
+        "description": (
+            "Gera ranking determinístico por regional, equipe, agente ou município ordenado por total_visitas, "
+            "vendas, taxa_conversao_pct, ausente, recusa, fraude ou outros."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "nivel": {
+                    "type": "string",
+                    "enum": list(NIVEIS_RANKING_FTE_PERMITIDOS),
+                    "description": "Nível do ranking (padrão: 'equipe').",
+                },
+                "metrica": {
+                    "type": "string",
+                    "enum": list(METRICAS_RANKING_FTE_PERMITIDAS),
+                    "description": "Métrica de ordenação (padrão: 'total_visitas').",
+                },
+                "data_inicio": {"type": "string", "description": "Data inicial opcional."},
+                "data_fim": {"type": "string", "description": "Data final opcional."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "top_n": {"type": "integer", "description": "Quantidade de itens no ranking (padrão: 15)."},
+                "ordem": {"type": "string", "enum": ["desc", "asc"], "description": "Ordem decrescente ('desc') ou crescente ('asc')."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_capacidades_contrato_fte",
+        "description": (
+            "Verifica quais métricas existem ou não constam na base FTE & Recadastro (ex.: Faturamento R$, "
+            "SLA, duração individual, Moto/Carro, ciclo explícito) e retorna resposta amigável com indicadores alternativos."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "capacidade_ou_tema": {
+                    "type": "string",
+                    "description": "Tema ou capacidade perguntada pelo usuário (ex.: 'faturamento', 'sla', 'duracao', 'veiculo', 'ciclo').",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "gerar_grafico_fte",
+        "description": (
+            "Gera um gráfico interativo Altair pronto do domínio FTE & Recadastro para exibição no chat."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tipo": {
+                    "type": "string",
+                    "enum": list(TIPOS_GRAFICO_FTE_VALIDOS),
+                    "description": (
+                        "Tipo de gráfico FTE: 'metas_agentes', 'categorias_conversao', 'evolucao_diaria', "
+                        "'ritmo_horario', 'ranking_equipes', 'ranking_regionais', 'recorte_dimensao' ou 'comparativo_periodos'."
+                    ),
+                },
+                "data_inicio": {"type": "string", "description": "Data inicial opcional."},
+                "data_fim": {"type": "string", "description": "Data final opcional."},
+                "regional": {"type": "string", "description": "Filtro opcional de regional."},
+                "equipe": {"type": "string", "description": "Filtro opcional de equipe."},
+                "top_n": {"type": "integer", "description": "Limite de barras/categorias."},
+                "dimensao": {
+                    "type": "string",
+                    "enum": list(DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS),
+                    "description": "Usado quando tipo='recorte_dimensao' (ex.: 'municipio', 'fase', 'sit_imovel', 'tipo_apontamento').",
+                },
+                "nivel": {"type": "string", "enum": list(NIVEIS_RANKING_FTE_PERMITIDOS), "description": "Nível para ranking_equipes."},
+                "metrica": {"type": "string", "description": "Métrica do ranking ou comparativo ('visitas'/'vendas'/'taxa_conversao_pct')."},
+                "filtro_meta": {"type": "string", "enum": ["todos", "bateram", "nao_bateram"], "description": "Filtro para tipo='metas_agentes'."},
+                "agrupar_por": {"type": "string", "enum": ["agente", "equipe", "regional"], "description": "Agrupamento para tipo='metas_agentes'."},
+                "data_inicio_base": {"type": "string", "description": "Usado em comparativo_periodos."},
+                "data_fim_base": {"type": "string", "description": "Usado em comparativo_periodos."},
+                "data_inicio_comparado": {"type": "string", "description": "Usado em comparativo_periodos."},
+                "data_fim_comparado": {"type": "string", "description": "Usado em comparativo_periodos."},
+            },
+            "required": ["tipo"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "gerar_grafico_dinamico_fte",
+        "description": (
+            "Executa consulta DuckDB SQL somente leitura e LGPD-safe na base FTE e gera gráfico interativo dinâmico "
+            "(barras, barras_horizontais, linhas ou dispersao). Permite consultar apenas `vw_visitas_fte_enriquecida`, "
+            "`agentes_fte` e `vw_agentes_fte_fora_lista`."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sql": {"type": "string", "description": "Consulta DuckDB SQL SELECT/WITH sobre objetos FTE autorizados."},
+                "tipo_grafico": {"type": "string", "enum": list(TIPOS_GRAFICO_DINAMICO), "description": "Formato visual do gráfico."},
+                "titulo": {"type": "string", "description": "Título executivo do gráfico em português."},
+                "coluna_x": {"type": "string", "description": "Coluna do eixo X."},
+                "coluna_y": {"type": "string", "description": "Coluna numérica do eixo Y."},
+                "coluna_cor": {"type": "string", "description": "Coluna opcional de série/cor."},
+                "coluna_rotulo": {"type": "string", "description": "Coluna opcional de rótulo/tooltip."},
+                "titulo_x": {"type": "string", "description": "Rótulo opcional do eixo X."},
+                "titulo_y": {"type": "string", "description": "Rótulo opcional do eixo Y."},
+                "formato_y": {"type": "string", "enum": list(FORMATOS_VALOR_GRAFICO), "description": "Formato do eixo Y."},
+                "formato_x": {"type": "string", "enum": ["auto", *FORMATOS_VALOR_GRAFICO], "description": "Formato opcional do eixo X."},
+                "ordenar_por_y": {"type": "boolean", "description": "Ordenar barras de forma decrescente por Y."},
+                "limite_linhas": {"type": "integer", "description": f"Limite máximo de pontos (máx. {LIMITE_LINHAS_SQL_MAXIMO})."},
+            },
+            "required": ["sql", "tipo_grafico", "titulo", "coluna_x", "coluna_y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "consultar_sql_analitico_fte",
+        "description": (
+            "Executa consulta DuckDB SQL somente leitura (`read_only=True`) e 100% LGPD-safe sobre "
+            "`vw_visitas_fte_enriquecida`, `agentes_fte` e `vw_agentes_fte_fora_lista` para perguntas cruzadas "
+            "ad-hoc não cobertas pelas ferramentas fixas. Bloqueia `visitas_fte`, colunas pessoais/GPS, DDL/DML e I/O."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sql": {"type": "string", "description": "Consulta DuckDB SQL SELECT ou WITH ... SELECT sobre objetos FTE autorizados."},
+                "limite_linhas": {"type": "integer", "description": f"Limite máximo de linhas (padrão: {LIMITE_LINHAS_SQL_PADRAO}, máx: {LIMITE_LINHAS_SQL_MAXIMO})."},
+            },
+            "required": ["sql"],
+        },
+    },
+]
+
+
+def obter_configuracao_agente_contrato(contrato_id: str) -> tuple[str, list[dict[str, Any]]]:
+    """Retorna `(system_prompt, declaracoes_ferramentas)` para o contrato informado."""
+    cid = validar_contrato_id(contrato_id)
+    if cid == CONTRATO_FTE:
+        return SYSTEM_PROMPT_FTE, DECLARACOES_FERRAMENTAS_FTE
+    return SYSTEM_PROMPT, DECLARACOES_FERRAMENTAS
+
+
+def _construir_executores_fte(
+    config: dict[str, Any],
+    *,
+    graficos_gerados: list[EspecificacaoGrafico],
+    caminho_banco: Path | str | None = None,
+) -> dict[str, Callable[..., dict[str, Any]]]:
+    """Cria o mapa de funções locais determinísticas do contrato FTE & Recadastro."""
+    if caminho_banco is None:
+        raise ValueError("É obrigatório informar `caminho_banco` (DuckDB FTE) para o contrato FTE & Recadastro.")
+
+    meta_padrao = int(config.get("meta_por_agente", META_AGENTE_FTE_PADRAO))
+
+    def _executar_grafico_fte(
+        tipo: str,
+        data_inicio: str | None = None,
+        data_fim: str | None = None,
+        regional: str | None = None,
+        equipe: str | None = None,
+        top_n: int | None = None,
+        dimensao: str | None = None,
+        nivel: str | None = None,
+        metrica: str | None = None,
+        filtro_meta: str = "todos",
+        agrupar_por: str = "agente",
+        data_inicio_base: str | None = None,
+        data_fim_base: str | None = None,
+        data_inicio_comparado: str | None = None,
+        data_fim_comparado: str | None = None,
+    ) -> dict[str, Any]:
+        payload, spec = gerar_especificacao_grafico_fte(
+            tipo=tipo,
+            config_fte=config,
+            caminho_banco=caminho_banco,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            regional=regional,
+            equipe=equipe,
+            top_n=top_n,
+            dimensao=dimensao,
+            nivel=nivel,
+            metrica=metrica,
+            filtro_meta=filtro_meta,
+            agrupar_por=agrupar_por,
+            data_inicio_base=data_inicio_base,
+            data_fim_base=data_fim_base,
+            data_inicio_comparado=data_inicio_comparado,
+            data_fim_comparado=data_fim_comparado,
+        )
+        if spec is not None:
+            graficos_gerados.append(spec)
+        return payload
+
+    def _executar_grafico_dinamico_fte(
+        sql: str,
+        tipo_grafico: str,
+        titulo: str,
+        coluna_x: str,
+        coluna_y: str,
+        coluna_cor: str | None = None,
+        coluna_rotulo: str | None = None,
+        titulo_x: str | None = None,
+        titulo_y: str | None = None,
+        formato_y: str = "numero",
+        formato_x: str = "auto",
+        ordenar_por_y: bool = False,
+        limite_linhas: int = 50,
+    ) -> dict[str, Any]:
+        payload, spec = gerar_grafico_dinamico_sql_fte(
+            caminho_banco,
+            sql=sql,
+            tipo_grafico=tipo_grafico,
+            titulo=titulo,
+            coluna_x=coluna_x,
+            coluna_y=coluna_y,
+            coluna_cor=coluna_cor,
+            coluna_rotulo=coluna_rotulo,
+            titulo_x=titulo_x,
+            titulo_y=titulo_y,
+            formato_y=formato_y,
+            formato_x=formato_x,
+            ordenar_por_y=ordenar_por_y,
+            limite_linhas=limite_linhas,
+        )
+        if spec is not None:
+            graficos_gerados.append(spec)
+        return payload
+
+    return {
+        "obter_resumo_base_fte": lambda: resumo_banco_fte(caminho_banco),
+        "listar_periodos_fte": lambda: listar_periodos_fte(caminho_banco),
+        "contar_agentes_equipes_fte": lambda data_inicio=None, data_fim=None, regional=None, equipe=None: (
+            contar_agentes_equipes_fte(
+                caminho_banco,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                regional=regional,
+                equipe=equipe,
+            )
+        ),
+        "consultar_producao_categorias_fte": (
+            lambda data_inicio=None, data_fim=None, regional=None, equipe=None, municipio=None, fase=None, agente=None, arquivo=None: (
+                consultar_producao_categorias_fte(
+                    caminho_banco,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                    regional=regional,
+                    equipe=equipe,
+                    municipio=municipio,
+                    fase=fase,
+                    agente=agente,
+                    arquivo=arquivo,
+                )
+            )
+        ),
+        "consultar_detalhamento_campo_fte": (
+            lambda dimensao, data_inicio=None, data_fim=None, regional=None, equipe=None, classificacao=None, top_n=15: (
+                consultar_detalhamento_campo_fte(
+                    caminho_banco,
+                    dimensao=dimensao,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                    regional=regional,
+                    equipe=equipe,
+                    classificacao=classificacao,
+                    top_n=top_n,
+                )
+            )
+        ),
+        "avaliar_metas_fte": (
+            lambda data_inicio=None, data_fim=None, regional=None, equipe=None, incluir_zerados=True, agrupar_por="agente": (
+                avaliar_metas_fte(
+                    caminho_banco,
+                    meta_por_agente=meta_padrao,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                    regional=regional,
+                    equipe=equipe,
+                    incluir_zerados=incluir_zerados,
+                    agrupar_por=agrupar_por,
+                )
+            )
+        ),
+        "consultar_ritmo_fte": (
+            lambda granularidade="ambos", data_inicio=None, data_fim=None, regional=None, equipe=None, agente=None: (
+                consultar_ritmo_fte(
+                    caminho_banco,
+                    granularidade=granularidade,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                    regional=regional,
+                    equipe=equipe,
+                    agente=agente,
+                )
+            )
+        ),
+        "comparar_periodos_fte": (
+            lambda data_inicio_base=None, data_fim_base=None, data_inicio_comparado=None, data_fim_comparado=None, regional=None, top_n=10: (
+                comparar_periodos_fte(
+                    caminho_banco,
+                    data_inicio_base=data_inicio_base,
+                    data_fim_base=data_fim_base,
+                    data_inicio_comparado=data_inicio_comparado,
+                    data_fim_comparado=data_fim_comparado,
+                    regional=regional,
+                    top_n=top_n,
+                )
+            )
+        ),
+        "consultar_ranking_fte": (
+            lambda nivel="equipe", metrica="total_visitas", data_inicio=None, data_fim=None, regional=None, equipe=None, top_n=15, ordem="desc": (
+                consultar_ranking_fte(
+                    caminho_banco,
+                    nivel=nivel,
+                    metrica=metrica,
+                    data_inicio=data_inicio,
+                    data_fim=data_fim,
+                    regional=regional,
+                    equipe=equipe,
+                    top_n=top_n,
+                    ordem=ordem,
+                )
+            )
+        ),
+        "consultar_capacidades_contrato_fte": lambda capacidade_ou_tema=None: (
+            consultar_capacidades_contrato_fte(capacidade_ou_tema)
+        ),
+        "gerar_grafico_fte": _executar_grafico_fte,
+        "gerar_grafico_dinamico_fte": _executar_grafico_dinamico_fte,
+        "consultar_sql_analitico_fte": lambda sql, limite_linhas=LIMITE_LINHAS_SQL_PADRAO: (
+            consultar_sql_analitico_fte(
+                caminho_banco,
+                sql=sql,
+                limite_linhas=limite_linhas,
+            )
+        ),
+    }
+
+
 def _criar_cliente(api_key: str | None = None) -> genai.Client:
     """Instancia o cliente oficial do SDK google-genai."""
     chave = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
@@ -914,20 +1641,30 @@ def perguntar_ao_agente(
     modelo: str | None = None,
     max_rodadas_ferramentas: int = 8,
     client: genai.Client | None = None,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> RespostaAgente:
     """Executa um turno completo com o Gemini + loop determinístico de Function Calling."""
     if not pergunta or not pergunta.strip():
         raise ValueError("A pergunta não pode estar vazia.")
 
+    contrato_valido = validar_contrato_id(contrato_id)
+    system_prompt, declaracoes_ferramentas = obter_configuracao_agente_contrato(contrato_valido)
     cliente_genai = client or _criar_cliente(api_key=api_key)
     modelo_escolhido = (modelo or os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
     graficos_gerados: list[EspecificacaoGrafico] = []
-    executores = _construir_executores(
-        config or {},
-        graficos_gerados=graficos_gerados,
-        df=df,
-        caminho_banco=caminho_banco,
-    )
+    if contrato_valido == CONTRATO_FTE:
+        executores = _construir_executores_fte(
+            config or {},
+            graficos_gerados=graficos_gerados,
+            caminho_banco=caminho_banco,
+        )
+    else:
+        executores = _construir_executores(
+            config or {},
+            graficos_gerados=graficos_gerados,
+            df=df,
+            caminho_banco=caminho_banco,
+        )
 
     entrada_atual: Any = pergunta.strip()
     id_anterior = previous_interaction_id
@@ -938,8 +1675,8 @@ def perguntar_ao_agente(
         kwargs: dict[str, Any] = {
             "model": modelo_escolhido,
             "input": entrada_atual,
-            "system_instruction": SYSTEM_PROMPT,
-            "tools": DECLARACOES_FERRAMENTAS,
+            "system_instruction": system_prompt,
+            "tools": declaracoes_ferramentas,
         }
         if id_anterior:
             kwargs["previous_interaction_id"] = id_anterior
@@ -968,11 +1705,11 @@ def perguntar_ao_agente(
                             payload.get("bloqueado_seguranca")
                             or payload.get("timeout_excedido")
                             or (
-                                nome_fn == "consultar_sql_analitico"
+                                nome_fn in {"consultar_sql_analitico", "consultar_sql_analitico_fte"}
                                 and payload.get("encontrado") is False
                             )
                             or (
-                                nome_fn == "gerar_grafico_dinamico"
+                                nome_fn in {"gerar_grafico_dinamico", "gerar_grafico_dinamico_fte"}
                                 and payload.get("gerado") is False
                             )
                         )
