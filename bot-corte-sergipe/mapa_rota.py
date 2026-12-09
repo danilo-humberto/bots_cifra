@@ -53,8 +53,8 @@ _mapa_leaflet_component = components.declare_component(
 _CAT_PARA_INDICE: dict[str, int] = {cat: idx for idx, cat in enumerate(ORDEM_CATEGORIAS)}
 
 _MODOS_RENDER: dict[str, str] = {
-    "canvas": "⚡ Canvas (Rápido 30k+)",
-    "clusters": "🫧 Clusters",
+    "canvas": "⚡ Modo Rápido",
+    "clusters": "🫧 Agrupado (Clusters)",
     "pins": "📍 Pinos",
 }
 
@@ -323,8 +323,7 @@ def _renderizar_painel_selecao_laco(
     bairros_txt = ", ".join(bairros_sel[:6]) + (f" (+{len(bairros_sel) - 6})" if len(bairros_sel) > 6 else "")
     st.caption(
         f"**Equipes na área:** {len(equipes_sel)} • "
-        f"**Bairros ({len(bairros_sel)}):** {bairros_txt or 'Não informado'} • "
-        "Exportações 100% LGPD-safe (sem dados pessoais de moradores)."
+        f"**Bairros ({len(bairros_sel)}):** {bairros_txt or 'Não informado'}"
     )
 
     slug_laco = _slug_arquivo(f"laco_{ciclo_label}_{qtd}_os")
@@ -384,14 +383,10 @@ def renderizar_view_mapa_rota(
 ) -> None:
     """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa no Streamlit."""
     st.title("🗺️ Mapa & Rota do Dia")
-    st.caption(
-        "Inteligência geoespacial local (DuckDB + Leaflet • LGPD-Safe) • "
-        "Modos Canvas 30k+ / Clusters / Pinos, Rota Cronológica 1 → N e Seleção em Laço com Google Maps."
-    )
 
     if caminho_banco is None or resumo is None:
         st.info(
-            "O banco analítico local ainda não foi construído. "
+            "Nenhuma base de dados foi carregada ainda. "
             "Abra **⚙️ Painel & Configurações** para importar a base de fechamento."
         )
         if st.button("⚙️ Ir para Painel & Configurações", type="primary"):
@@ -439,8 +434,8 @@ def renderizar_view_mapa_rota(
         with b_col1:
             dt_txt = drilldown_ativo.get("data_iso") or "todos os dias"
             st.info(
-                f"🎯 **Drill-down vindo de {drilldown_ativo['origem']}:** "
-                f"exibindo rota de **{drilldown_ativo['equipe']}** (`{dt_txt}` • ciclo `{drilldown_ativo['ciclo']}`)."
+                f"🎯 **Rota aberta via {drilldown_ativo['origem']}:** "
+                f"**{drilldown_ativo['equipe']}** (`{dt_txt}` • ciclo `{drilldown_ativo['ciclo']}`)."
             )
         with b_col2:
             if on_voltar_auditoria is not None:
@@ -608,7 +603,7 @@ def renderizar_view_mapa_rota(
         )
 
     # 5. Consulta geoespacial local no DuckDB
-    with st.spinner("Carregando pontos geoespaciais no DuckDB local..."):
+    with st.spinner("Carregando pontos no mapa..."):
         resultado = _consultar_pontos_mapa_cached(
             caminho_str,
             mtime,
@@ -726,11 +721,6 @@ def renderizar_view_mapa_rota(
             )
     else:
         st.caption(
-            "✏️ **Seleção em Laço (Lasso):** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
-            "e circule à mão livre qualquer área crítica para exportar os pontos circulados em **CSV** ou **PDF Mobile com Google Maps**."
+            "✏️ **Seleção em Laço:** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
+            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF Mobile com Google Maps**."
         )
-
-    st.caption(
-        "🔒 **Privacidade (LGPD):** coordenadas lidas diretamente do DuckDB local — "
-        "nunca trafegam para a API da IA e nenhum dado pessoal de morador é exibido ou exportado."
-    )

@@ -112,7 +112,7 @@ METADADOS_ANOMALIAS_FTE: dict[str, dict[str, str]] = {
         "rotulo_completo": "⚡ Rajada Temporal",
         "severidade": "Alta",
         "cor": "#EC4899",
-        "descricao": "3+ apontamentos do mesmo agente finalizados no mesmo minuto (HH:MM via DATAHORAFIM).",
+        "descricao": "3+ apontamentos do mesmo agente finalizados no mesmo minuto.",
     },
     ANOMALIA_DESLOCAMENTO_SUSPEITO: {
         "rotulo": "Deslocamento Suspeito",
@@ -120,7 +120,7 @@ METADADOS_ANOMALIAS_FTE: dict[str, dict[str, str]] = {
         "rotulo_completo": "🚀 Deslocamento Suspeito",
         "severidade": "Alta",
         "cor": "#8B5CF6",
-        "descricao": "Distância Haversine incompatível com o intervalo em segundos (DATAHORAFIM) entre visitas consecutivas.",
+        "descricao": "Distância em linha reta incompatível com o intervalo de tempo entre visitas consecutivas.",
     },
     ANOMALIA_SEQ_IMPRODUTIVAS: {
         "rotulo": "Sequência de Improdutivas",

@@ -249,7 +249,7 @@ def _renderizar_aba_anomalias(
                 key="aud_min_seq_improd",
             )
 
-    with st.spinner("Executando detectores de anomalias em SQL no DuckDB local..."):
+    with st.spinner("Analisando desvios e anomalias de campo..."):
         resultado = _detectar_anomalias_escopo_cached(
             caminho_str,
             mtime,
@@ -444,7 +444,7 @@ def _renderizar_aba_anomalias(
 
     if pares_rota:
         st.divider()
-        st.markdown("#### 🧭 Drill-down Rápido para a Rota do Dia")
+        st.markdown("#### 🧭 Ver Rota do Dia no Mapa")
         d1, d2 = st.columns([3.4, 1.4])
         opcoes_par = list(range(len(pares_rota)))
         with d1:
@@ -667,7 +667,7 @@ def _renderizar_modo_tempo_real(
         "Fonte dos apontamentos do dia",
         options=["banco", "upload_toa"],
         format_func=lambda v: (
-            "🗄️ Dia do Banco DuckDB (Auditoria / Simulação)"
+            "📅 Consultar dia já importado"
             if v == "banco"
             else "📥 Extração Parcial do Dia do TOA (.xlsx / .csv)"
         ),
@@ -681,7 +681,7 @@ def _renderizar_modo_tempo_real(
 
     if fonte_tr == "upload_toa":
         arquivo_up = st.file_uploader(
-            "Envie a extração parcial do dia do TOA (.xlsx ou .csv) — processada 100% localmente (LGPD-safe)",
+            "Envie a extração parcial do dia do TOA (.xlsx ou .csv)",
             type=["xlsx", "xls", "csv"],
             key="mon_tr_upload_toa",
         )
@@ -706,8 +706,7 @@ def _renderizar_modo_tempo_real(
         if arquivo_up is None:
             st.info(
                 "📤 Envie uma extração parcial do dia exportada do TOA (`.xlsx` ou `.csv`) para monitorar a ociosidade "
-                "em tempo real (`< 15 min` Verde • `15m–1h` Amarelo • `> 1h / sem registro` Vermelho). "
-                "Todas as colunas pessoais de moradores são descartadas automaticamente na leitura."
+                "em tempo real (`< 15 min` Verde • `15m–1h` Amarelo • `> 1h / sem registro` Vermelho)."
             )
             return
 
@@ -904,14 +903,10 @@ def renderizar_view_auditoria_monitoramento(
 ) -> None:
     """Renderiza a visão `🛡️ Auditoria & Monitoramento` completa no Streamlit."""
     st.title("🛡️ Auditoria & Monitoramento")
-    st.caption(
-        "Detector automático de anomalias de campo em SQL (DuckDB • LGPD-Safe) e "
-        "Monitoramento Híbrido (Ritmo do Ciclo + Tempo Real) com drill-down direto para a Rota do Dia."
-    )
 
     if caminho_banco is None or resumo is None:
         st.info(
-            "O banco analítico local ainda não foi construído. "
+            "Nenhuma base de dados foi carregada ainda. "
             "Abra **⚙️ Painel & Configurações** para importar a base de fechamento."
         )
         if st.button("⚙️ Ir para Painel & Configurações", type="primary"):
@@ -1030,8 +1025,3 @@ def renderizar_view_auditoria_monitoramento(
                 config_atual=config_atual,
                 on_abrir_rota_mapa=on_abrir_rota_mapa,
             )
-
-    st.caption(
-        "🔒 **Privacidade (LGPD):** auditoria e monitoramento executam 100% no DuckDB local — "
-        "nenhum dado pessoal de morador é lido, exibido ou exportado e nada trafega para a API da IA."
-    )

@@ -52,7 +52,6 @@ from auditoria_fte import (
     gerar_csv_apontamentos_fte,
     gerar_excel_monitoramento_fte,
     gerar_texto_clipboard_monitoramento_fte,
-    obter_avisos_capacidades_ausentes_auditoria_fte,
     obter_opcoes_filtros_auditoria_fte,
 )
 from config import META_AGENTE_FTE_PADRAO
@@ -205,7 +204,7 @@ def _renderizar_secao_monitoramento_fte(
         "Modo de Monitoramento",
         options=["tempo_real", "ritmo_periodo"],
         format_func=lambda m: (
-            "⏱️ Tempo Real (Ociosidade via DATAHORAFIM)"
+            "⏱️ Tempo Real (Ociosidade)"
             if m == "tempo_real"
             else "📈 Ritmo no Período (Projeção de Meta)"
         ),
@@ -218,7 +217,7 @@ def _renderizar_secao_monitoramento_fte(
 
     if submodo == "tempo_real":
         if not datas_info:
-            st.warning("Nenhuma visita com data encontrada no banco FTE.")
+            st.warning("Nenhuma visita com data encontrada na base.")
             return
 
         opcoes_data = [d["data_iso"] for d in datas_info]
@@ -242,7 +241,7 @@ def _renderizar_secao_monitoramento_fte(
                 "Relógio de referência manual",
                 value=False,
                 key="fte_mon_tr_relogio_manual",
-                help="Desligado: usa o último horário (HH:MM:SS) encontrado em DATAHORAFIM no dia.",
+                help="Desligado: usa automaticamente o último horário registrado no dia.",
             )
         with c3:
             relogio_sel: time | None = None
@@ -385,7 +384,7 @@ def _renderizar_secao_monitoramento_fte(
         agentes_com_vis = [a for a in agentes_tr if a["total_visitas"] > 0]
         if agentes_com_vis:
             st.divider()
-            st.markdown("#### 🧭 Drill-down em 1 Clique (Mapa & Apontamentos)")
+            st.markdown("#### 🧭 Ações Rápidas (Mapa & Apontamentos)")
             d1, d2, d3 = st.columns([2.8, 1.3, 1.4])
             with d1:
                 idx_ag = st.selectbox(
@@ -557,7 +556,7 @@ def _renderizar_secao_monitoramento_fte(
     com_vis = [a for a in lista_r if a["total_visitas"] > 0]
     if com_vis:
         st.divider()
-        st.markdown("#### 🧭 Drill-down em 1 Clique (Mapa & Apontamentos)")
+        st.markdown("#### 🧭 Ações Rápidas (Mapa & Apontamentos)")
         a1, a2, a3 = st.columns([2.8, 1.3, 1.4])
         with a1:
             idx_r = st.selectbox(
@@ -593,9 +592,6 @@ def _renderizar_secao_anomalias_fte(
     equipes_sel: list[str],
     on_abrir_rota_mapa: Callable[[str, str | None], None],
 ) -> None:
-    for av in obter_avisos_capacidades_ausentes_auditoria_fte():
-        st.caption(f"ℹ️ **{av['rotulo']}:** {av['mensagem']}")
-
     datas_disp = opcoes.get("datas_disponiveis") or []
     dt_min = date.fromisoformat(datas_disp[0]) if datas_disp else date.today()
     dt_max = date.fromisoformat(datas_disp[-1]) if datas_disp else date.today()
@@ -688,7 +684,7 @@ def _renderizar_secao_anomalias_fte(
                 key="fte_aud_min_seq_improd",
             )
 
-    with st.spinner("Executando detectores de anomalias FTE no DuckDB local..."):
+    with st.spinner("Analisando desvios e anomalias de campo..."):
         resultado = _detectar_anomalias_fte_cached(
             caminho_str,
             mtime,
@@ -849,7 +845,7 @@ def _renderizar_secao_anomalias_fte(
 
     if pares_rota:
         st.divider()
-        st.markdown("#### 🧭 Drill-down Rápido para a Rota do Dia")
+        st.markdown("#### 🧭 Ver Rota do Dia no Mapa")
         d1, d2 = st.columns([3.4, 1.4])
         with d1:
             idx_par = st.selectbox(
@@ -989,10 +985,7 @@ def _renderizar_secao_apontamentos_fte(
 
     c_info, c_dl = st.columns([3.8, 1.2])
     with c_info:
-        st.caption(
-            f"📋 **{_fmt_int(pag['total_itens'])}** apontamento(s) no recorte "
-            f"(100% LGPD-safe, com horário `HH:MM:SS` de `DATAHORAFIM` e link Google Maps)."
-        )
+        st.caption(f"📋 **{_fmt_int(pag['total_itens'])}** apontamento(s) encontrados.")
     with c_dl:
         st.download_button(
             "⬇️ Exportar CSV",
@@ -1067,14 +1060,10 @@ def renderizar_view_auditoria_monitoramento_fte(
 ) -> None:
     """Renderiza a visão `🛡️ Auditoria & Monitoramento` completa para FTE & Recadastro."""
     st.title("🛡️ Auditoria & Monitoramento — FTE & Recadastro")
-    st.caption(
-        "Monitoramento em Tempo Real via DATAHORAFIM (HH:MM:SS), Detectores de Anomalias em SQL (DuckDB • LGPD-Safe) "
-        "e drill-down em 1 clique para a Rota do Dia no Mapa."
-    )
 
     if caminho_banco is None or resumo is None or int(resumo.get("total_visitas", 0)) == 0:
         st.info(
-            "Nenhuma visita FTE foi importada no banco local ainda. "
+            "Nenhuma visita foi importada ainda. "
             "Abra **⚙️ Painel & Configurações** para importar os relatórios CSV/Excel."
         )
         if st.button("⚙️ Ir para Painel & Configurações", type="primary", key="fte_aud_btn_ir_config"):
@@ -1133,8 +1122,8 @@ def renderizar_view_auditoria_monitoramento_fte(
 
     rotulos_secao = {
         SECAO_MONITORAMENTO: "⏱️ Monitoramento Tempo Real & Ritmo",
-        SECAO_ANOMALIAS: "🔍 Auditoria de Anomalias (5 Detectores SQL)",
-        SECAO_APONTAMENTOS: "📋 Apontamentos Paginados (Google Maps)",
+        SECAO_ANOMALIAS: "🔍 Auditoria de Anomalias",
+        SECAO_APONTAMENTOS: "📋 Apontamentos Paginados",
     }
     secao_ativa = st.radio(
         "Seção",
@@ -1175,8 +1164,3 @@ def renderizar_view_auditoria_monitoramento_fte(
             equipes_sel=equipes_sel,
             on_abrir_rota_mapa=on_abrir_rota_mapa,
         )
-
-    st.caption(
-        "🔒 **Privacidade (LGPD):** auditoria e monitoramento rodam 100% no DuckDB local — "
-        "CPF/CNPJ, nomes/contatos de moradores, endereços, hidrômetros, `ligacao` e observações livres nunca são exibidos ou enviados à IA."
-    )

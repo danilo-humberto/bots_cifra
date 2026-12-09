@@ -27,7 +27,6 @@ from banco_fte import (
     consultar_pontos_mapa_fte,
     obter_opcoes_filtros_mapa_fte,
 )
-from contratos import CONTRATO_FTE, mensagem_capacidade_ausente
 from geo import (
     METADADOS_CATEGORIAS_FTE,
     ORDEM_CATEGORIAS_FTE,
@@ -208,12 +207,12 @@ def _renderizar_painel_rota_dia_fte(
             margin-bottom:10px;
         ">
           <div style="font-weight:700;font-size:15px;">
-            🧭 Rota Cronológica do Dia Ativa (DATAHORAFIM) — {agente_nome} ({data_label})
+            🧭 Rota Cronológica do Dia Ativa — {agente_nome} ({data_label})
           </div>
           <div style="font-size:13px;opacity:0.92;margin-top:3px;">
             <b>{rota_dia['total_paradas']}</b> visita(s) numeradas (<b>1 → {rota_dia['total_paradas']}</b>) •
             Janela: <b>{rota_dia['hora_inicio'] or 'N/D'} → {rota_dia['hora_fim'] or 'N/D'}</b> •
-            Distância total estimada (Haversine): <b>{str(rota_dia['distancia_total_km']).replace('.', ',')} km</b> •
+            Distância total estimada (linha reta): <b>{str(rota_dia['distancia_total_km']).replace('.', ',')} km</b> •
             Vendas: <b>{vendas}</b> (Conv.: <b>{_fmt_pct(conv_pct)}</b>)
           </div>
         </div>
@@ -306,8 +305,7 @@ def _renderizar_painel_selecao_laco_fte(
     muns_txt = ", ".join(muns_sel[:6]) + (f" (+{len(muns_sel) - 6})" if len(muns_sel) > 6 else "")
     st.caption(
         f"**Agentes na área:** {len(agentes_sel)} • "
-        f"**Municípios ({len(muns_sel)}):** {muns_txt or 'Não informado'} • "
-        "Exportações 100% LGPD-safe (sem CPF, nome de morador, endereço, ligação ou hidrômetro)."
+        f"**Municípios ({len(muns_sel)}):** {muns_txt or 'Não informado'}"
     )
 
     slug_laco = _slug_arquivo(f"laco_fte_{periodo_label}_{qtd}_visitas")
@@ -366,14 +364,10 @@ def renderizar_view_mapa_rota_fte(
 ) -> None:
     """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa para FTE & Recadastro."""
     st.title("🗺️ Mapa & Rota do Dia — FTE & Recadastro")
-    st.caption(
-        "Inteligência geoespacial local (DuckDB + Leaflet • LGPD-Safe) • "
-        "Cores oficiais FTE, Rota Cronológica 1 → N via DATAHORAFIM (HH:MM:SS) e Seleção em Laço com Google Maps."
-    )
 
     if caminho_banco is None or resumo is None or int(resumo.get("total_visitas", 0)) == 0:
         st.info(
-            "Nenhuma visita FTE foi importada no banco local ainda. "
+            "Nenhuma visita foi importada ainda. "
             "Abra **⚙️ Painel & Configurações** para importar os relatórios CSV/Excel."
         )
         if st.button("⚙️ Ir para Painel & Configurações", type="primary", key="fte_mapa_btn_ir_config"):
@@ -409,8 +403,8 @@ def renderizar_view_mapa_rota_fte(
         with b_col1:
             dt_txt = drilldown_ativo.get("data_iso") or "todos os dias"
             st.info(
-                f"🎯 **Drill-down vindo de {drilldown_ativo['origem']}:** "
-                f"exibindo rota de **{drilldown_ativo['agente']}** (`{dt_txt}`)."
+                f"🎯 **Rota aberta via {drilldown_ativo['origem']}:** "
+                f"**{drilldown_ativo['agente']}** (`{dt_txt}`)."
             )
         with b_col2:
             if on_voltar_auditoria is not None:
@@ -542,10 +536,10 @@ def renderizar_view_mapa_rota_fte(
         )
 
     # Controles visuais do mapa
-    h1, h2, h3 = st.columns([1.2, 1.2, 2.6])
+    h1, h2, _ = st.columns([1.2, 1.2, 2.6])
     with h1:
         modo_render = st.selectbox(
-            "Modo de Renderização",
+            "Modo de Exibição",
             options=list(_MODOS_RENDER.keys()),
             format_func=lambda k: _MODOS_RENDER[k],
             key="fte_mapa_modo_render",
@@ -557,13 +551,8 @@ def renderizar_view_mapa_rota_fte(
             format_func=lambda k: _CAMADAS_BASE[k],
             key="fte_mapa_camada_base",
         )
-    with h3:
-        st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-        aviso_sla = mensagem_capacidade_ausente(CONTRATO_FTE, "tem_sla")
-        if aviso_sla:
-            st.caption(f"ℹ️ {aviso_sla}")
 
-    with st.spinner("Carregando pontos geoespaciais FTE no DuckDB local..."):
+    with st.spinner("Carregando pontos no mapa..."):
         resultado = _consultar_pontos_mapa_fte_cached(
             caminho_str,
             mtime,
@@ -630,7 +619,7 @@ def renderizar_view_mapa_rota_fte(
         st.info(
             f"💡 **Rota Cronológica do Dia:** agente **{agentes_sel[0]}** selecionado! "
             "Escolha uma data específica no filtro **Data (Rota Cronológica do Dia)** para traçar "
-            "a linha tracejada numerada `1 → 2 → 3...` via `DATAHORAFIM`."
+            "a rota numerada `1 → 2 → 3...`."
         )
     elif data_iso_sel and len(resultado["agentes_no_recorte"]) > 1:
         st.info(
@@ -690,11 +679,6 @@ def renderizar_view_mapa_rota_fte(
             )
     else:
         st.caption(
-            "✏️ **Seleção em Laço (Lasso):** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
-            "e circule à mão livre qualquer área crítica para exportar os pontos circulados em **CSV** ou **PDF Mobile com Google Maps**."
+            "✏️ **Seleção em Laço:** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
+            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF Mobile com Google Maps**."
         )
-
-    st.caption(
-        "🔒 **Privacidade (LGPD):** coordenadas e visitas lidas diretamente do DuckDB local — "
-        "nunca trafegam para a API da IA e nenhum dado pessoal de morador é exibido ou exportado."
-    )

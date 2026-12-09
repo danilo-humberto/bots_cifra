@@ -446,7 +446,7 @@
 
         if (typeof L === "undefined") {
           document.getElementById("map").innerHTML =
-            '<div style="color:#f8fafc;padding:24px;font-size:14px;">⚠️ Não foi possível carregar a biblioteca Leaflet (verifique a conexão com a internet para carregar o mapa).</div>';
+            '<div style="color:#f8fafc;padding:24px;font-size:14px;">⚠️ Não foi possível carregar o mapa (verifique a conexão com a internet).</div>';
           return;
         }
 
@@ -874,7 +874,7 @@
           const limite = Math.min(pts.length, MAX_PINS_MODE);
           if (pts.length > MAX_PINS_MODE) {
             warnEl.textContent =
-              `Modo Pinos exibindo ${limite.toLocaleString("pt-BR")} de ${pts.length.toLocaleString("pt-BR")} pontos para manter fluidez. Troque para Canvas (Rápido) ou Clusters para ver 100% dos pontos.`;
+              `Modo Pinos exibindo ${limite.toLocaleString("pt-BR")} de ${pts.length.toLocaleString("pt-BR")} pontos para manter fluidez. Troque para Modo Rápido ou Agrupado para ver todos os pontos.`;
             warnEl.classList.add("visible");
           }
           for (let i = 0; i < limite; i++) {
