@@ -38,31 +38,10 @@ from banco_fte import (
     vincular_alias_agente_fte,
 )
 from config import META_AGENTE_FTE_PADRAO, salvar_config_fte
-from contratos import (
-    CONTRATO_FTE,
-    mensagem_capacidade_ausente,
-    obter_contrato,
-    resumo_capacidades_para_ui,
-)
 
 
 def _fmt_int(valor: int) -> str:
     return f"{int(valor):,}".replace(",", ".")
-
-
-def _renderizar_resumo_capacidades_fte() -> None:
-    perfil = obter_contrato(CONTRATO_FTE)
-    with st.expander("ℹ️ Capacidades e indicadores desta base (FTE & Recadastro)", expanded=False):
-        col_disp, col_aus = st.columns(2)
-        with col_disp:
-            st.markdown("**Disponível nesta base**")
-            for item in perfil.metricas_disponiveis:
-                st.markdown(f"- ✅ {item}")
-        with col_aus:
-            st.markdown("**Não consta nesta base (comportamento amigável)**")
-            for cap in resumo_capacidades_para_ui(perfil):
-                if not cap["disponivel"]:
-                    st.markdown(f"- ⚪ **{cap['rotulo']}:** {cap['mensagem_ausente']}")
 
 
 def _renderizar_aba_banco_fte(
@@ -70,15 +49,13 @@ def _renderizar_aba_banco_fte(
     resumo: dict[str, Any] | None,
     config_fte: dict[str, Any],
     on_banco_atualizado: Callable[[Path], None],
+    *,
+    modo_dev: bool = False,
 ) -> None:
-    st.subheader("🗄️ Carga Multi-CSV / Excel & Gestão da Base FTE")
+    st.subheader("🗄️ Importação de Relatórios & Gestão da Base")
     st.caption(
-        f"Banco DuckDB isolado: `{caminho_banco.name}` • "
-        "Suporta múltiplos `.csv` (`;` UTF-8 ou ISO-8859-1) e `.xlsx`/`.xls` com "
-        "coalescência automática dos 3 blocos de formulário e blindagem estrita de LGPD."
+        "Importe um ou mais arquivos CSV ou Excel para atualizar os indicadores do painel."
     )
-
-    _renderizar_resumo_capacidades_fte()
 
     col_up, col_gestao = st.columns([1.35, 1])
 
@@ -105,20 +82,20 @@ def _renderizar_aba_banco_fte(
                 )
             with c_dedup:
                 dedup_auto = st.checkbox(
-                    "Deduplicar automaticamente por NRVISITA",
+                    "Remover visitas duplicadas automaticamente",
                     value=bool(config_fte.get("deduplicar_por_nr_visita_automatico", True)),
                     key="fte_dedup_carga",
                 )
 
             if st.button(
-                "Importar arquivos para o DuckDB FTE",
+                "Importar arquivos",
                 type="primary",
                 width="stretch",
                 disabled=not arquivos_up,
                 key="fte_btn_importar",
             ):
                 pares = [(arq.name, bytes(arq.getvalue())) for arq in (arquivos_up or [])]
-                with st.spinner("Processando CSV/Excel, coalescendo formulários e gravando no DuckDB..."):
+                with st.spinner("Importando relatórios e atualizando a base..."):
                     try:
                         info = carregar_arquivos_fte(
                             pares,
@@ -127,7 +104,7 @@ def _renderizar_aba_banco_fte(
                             deduplicar_nr_visita=dedup_auto,
                         )
                     except Exception as exc:
-                        st.error(f"Erro ao importar arquivos FTE: {exc}")
+                        st.error(f"Erro ao importar arquivos: {exc}")
                     else:
                         on_banco_atualizado(caminho_banco)
                         st.success(
@@ -139,14 +116,14 @@ def _renderizar_aba_banco_fte(
 
     with col_gestao:
         with st.container(border=True):
-            st.markdown("#### 🧹 Manutenção & Deduplicação")
+            st.markdown("#### 🧹 Manutenção da Base")
             total_visitas = int((resumo or {}).get("total_visitas", 0))
             st.write(
                 f"Registros atuais na base: **{_fmt_int(total_visitas)}** visita(s) em "
                 f"**{_fmt_int(int((resumo or {}).get('total_arquivos', 0)))}** arquivo(s)."
             )
             if st.button(
-                "🧹 Remover duplicados por NRVISITA",
+                "🧹 Remover visitas duplicadas",
                 width="stretch",
                 disabled=total_visitas == 0,
                 key="fte_btn_remover_duplicados",
@@ -173,17 +150,18 @@ def _renderizar_aba_banco_fte(
                 st.success(f"{_fmt_int(res_limp['visitas_removidas'])} visita(s) removida(s).")
                 st.rerun()
 
-            if st.button(
-                "🛠️ Garantir inicialização do banco FTE",
-                width="stretch",
-                key="fte_btn_init_banco",
-            ):
-                info_init = inicializar_banco_fte(caminho_banco, popular_agentes_padrao=True)
-                on_banco_atualizado(caminho_banco)
-                st.success(
-                    f"Banco FTE pronto com {info_init['total_agentes']} agente(s) cadastrado(s)."
-                )
-                st.rerun()
+            if modo_dev:
+                if st.button(
+                    "🛠️ Garantir inicialização do banco FTE",
+                    width="stretch",
+                    key="fte_btn_init_banco",
+                ):
+                    info_init = inicializar_banco_fte(caminho_banco, popular_agentes_padrao=True)
+                    on_banco_atualizado(caminho_banco)
+                    st.success(
+                        f"Banco FTE pronto com {info_init['total_agentes']} agente(s) cadastrado(s)."
+                    )
+                    st.rerun()
 
     # Lista de arquivos carregados
     arquivos_db = listar_arquivos_fte(caminho_banco)
@@ -196,7 +174,6 @@ def _renderizar_aba_banco_fte(
                 [
                     "nome_arquivo",
                     "formato",
-                    "encoding_detectado",
                     "total_linhas_lidas",
                     "total_registros_validos",
                     "duplicados_ignorados",
@@ -205,7 +182,6 @@ def _renderizar_aba_banco_fte(
                 columns={
                     "nome_arquivo": "Arquivo",
                     "formato": "Formato",
-                    "encoding_detectado": "Encoding",
                     "total_linhas_lidas": "Linhas lidas",
                     "total_registros_validos": "Registros ativos",
                     "duplicados_ignorados": "Duplicados ignorados",
@@ -254,8 +230,8 @@ def _renderizar_aba_banco_fte(
                 st.success("100% das visitas carregadas casaram com os agentes cadastrados!")
             else:
                 st.warning(
-                    f"**{len(fora_lista)} agente(s)** presentes nas visitas ainda não constam "
-                    "na tabela `agentes_fte` nem como alias. Vincule ou cadastre na aba **Agentes & Aliases**."
+                    f"**{len(fora_lista)} agente(s)** presentes nas visitas ainda não possuem "
+                    "cadastro. Vincule ou cadastre na aba **Agentes & Equipes**."
                 )
                 st.dataframe(
                     pd.DataFrame(fora_lista).rename(
@@ -275,10 +251,9 @@ def _renderizar_aba_agentes_fte(
     caminho_banco: Path,
     on_banco_atualizado: Callable[[Path], None],
 ) -> None:
-    st.subheader("👥 Cadastro de Agentes, Equipes, Regionais & Aliases")
+    st.subheader("👥 Cadastro de Agentes, Equipes & Regionais")
     st.caption(
-        "Base pré-populada com os **108 agentes, 23 equipes, 3 regionais e 5 aliases** oficiais "
-        "do `PAINEL FTE - ATUALIZADO METRO.html`."
+        "Gerencie os agentes oficiais, equipes, regionais e nomes alternativos (aliases) reconhecidos na importação."
     )
 
     agentes = listar_agentes_fte(caminho_banco)
@@ -416,11 +391,11 @@ def _renderizar_aba_agentes_fte(
 
     with col_bkp:
         with st.container(border=True):
-            st.markdown("#### 💾 Backup JSON & Padrão HTML")
-            st.caption("Formato 100% compatível com o `PAINEL FTE - ATUALIZADO METRO.html`.")
+            st.markdown("#### 💾 Backup da Lista de Agentes")
+            st.caption("Exporte ou importe o cadastro completo de agentes e equipes.")
             json_bytes = exportar_agentes_fte_json(caminho_banco)
             st.download_button(
-                label=f"⬇️ Exportar backup JSON ({len(agentes)} agentes)",
+                label=f"⬇️ Exportar backup ({len(agentes)} agentes)",
                 data=json_bytes,
                 file_name="backup_agentes_fte.json",
                 mime="application/json",
@@ -429,12 +404,12 @@ def _renderizar_aba_agentes_fte(
             )
 
             arq_json = st.file_uploader(
-                "Importar backup JSON de agentes",
+                "Importar arquivo de backup (.json)",
                 type=["json"],
                 key="fte_upload_json_agentes",
             )
             if st.button(
-                "Importar JSON de agentes",
+                "Importar backup de agentes",
                 width="stretch",
                 disabled=arq_json is None,
                 key="fte_btn_import_json",
@@ -442,14 +417,14 @@ def _renderizar_aba_agentes_fte(
                 try:
                     qtd_imp = importar_agentes_fte_json(bytes(arq_json.getvalue()), caminho_banco)
                 except Exception as exc:
-                    st.error(f"Erro ao importar JSON: {exc}")
+                    st.error(f"Erro ao importar arquivo: {exc}")
                 else:
                     on_banco_atualizado(caminho_banco)
-                    st.success(f"{qtd_imp} agente(s) importado(s) do JSON!")
+                    st.success(f"{qtd_imp} agente(s) importado(s) com sucesso!")
                     st.rerun()
 
             st.divider()
-            if st.button("🔄 Restaurar 108 agentes padrão do HTML", width="stretch", key="fte_btn_restaurar_padrao"):
+            if st.button("🔄 Restaurar lista padrão de agentes", width="stretch", key="fte_btn_restaurar_padrao"):
                 qtd_rest = restaurar_agentes_padrao_fte(caminho_banco)
                 on_banco_atualizado(caminho_banco)
                 st.success(f"Lista padrão restaurada ({qtd_rest} agentes)!")
@@ -457,12 +432,8 @@ def _renderizar_aba_agentes_fte(
 
 
 def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
-    st.subheader("🎯 Meta Individual por Agente & Regras de Deduplicação")
-    st.caption("As alterações são salvas localmente em `config_fte.json` (isolado do `config.json` do Corte).")
-
-    msg_veiculo = mensagem_capacidade_ausente(CONTRATO_FTE, "tem_veiculo")
-    if msg_veiculo:
-        st.info(msg_veiculo)
+    st.subheader("🎯 Meta por Agente & Regras de Importação")
+    st.caption("As alterações são aplicadas imediatamente em todo o painel e no assistente.")
 
     meta_atual = int(config_fte.get("meta_por_agente", META_AGENTE_FTE_PADRAO))
     dedup_atual = bool(config_fte.get("deduplicar_por_nr_visita_automatico", True))
@@ -480,12 +451,12 @@ def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
     with col2:
         st.markdown("<br>", unsafe_allow_html=True)
         novo_dedup = st.checkbox(
-            "Deduplicar automaticamente por NRVISITA durante novas cargas",
+            "Remover visitas duplicadas automaticamente durante novas importações",
             value=dedup_atual,
             key="fte_input_dedup_auto",
         )
 
-    if st.button("Salvar configurações FTE", type="primary", key="fte_btn_salvar_config"):
+    if st.button("Salvar configurações", type="primary", key="fte_btn_salvar_config"):
         salva = salvar_config_fte(
             {
                 "meta_por_agente": int(nova_meta),
@@ -494,36 +465,32 @@ def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
         )
         st.session_state["config_fte"] = salva
         st.session_state["interaction_id"] = None
-        st.success("Configurações salvas em `config_fte.json`!")
+        st.success("Configurações salvas com sucesso!")
 
 
 def _renderizar_aba_exportacao_fte(
     caminho_banco: Path,
     resumo: dict[str, Any] | None,
 ) -> None:
-    st.subheader("⬇️ Exportação Consolidada FTE (100% LGPD-Safe)")
-    st.caption(
-        "Lê exclusivamente de `vw_visitas_fte_enriquecida`. CPF/CNPJ, nomes/telefones/e-mails "
-        "de moradores, endereços, hidrômetros, `LIGACAO`, coordenadas GPS e observações livres "
-        "nunca são incluídos nesta exportação."
-    )
+    st.subheader("⬇️ Exportar Base Consolidada")
+    st.caption("Gera a planilha consolidada de visitas, agentes, equipes e classificações.")
 
     if not resumo or int(resumo.get("total_visitas", 0)) == 0:
-        st.info("Carregue ao menos um arquivo CSV ou Excel na aba **Banco & Cargas** para exportar.")
+        st.info("Carregue ao menos um arquivo CSV ou Excel na aba **Base & Importação** para exportar.")
         return
 
     fmt = st.radio(
         "Formato de saída",
         options=["csv", "xlsx"],
-        format_func=lambda f: "CSV (.csv com ; e UTF-8 BOM)" if f == "csv" else "Excel (.xlsx)",
+        format_func=lambda f: "CSV (.csv — compatível com Excel)" if f == "csv" else "Excel (.xlsx)",
         key="fte_export_formato",
     )
-    if st.button("Gerar exportação LGPD-safe", type="primary", key="fte_btn_gerar_export"):
-        with st.spinner(f"Gerando arquivo .{fmt} a partir da view LGPD-safe..."):
+    if st.button("Gerar arquivo consolidado", type="primary", key="fte_btn_gerar_export"):
+        with st.spinner(f"Gerando arquivo .{fmt}..."):
             dados_bytes = exportar_consolidado_fte_lgpd_safe(caminho_banco, formato=fmt)
             st.session_state["exportacao_fte_pronta"] = {
                 "bytes": dados_bytes,
-                "nome_arquivo": f"fte_recadastro_lgpd_safe.{fmt}",
+                "nome_arquivo": f"fte_recadastro_consolidado.{fmt}",
                 "mime": (
                     "text/csv"
                     if fmt == "csv"
@@ -548,16 +515,14 @@ def renderizar_view_painel_fte(
     resumo: dict[str, Any] | None,
     config_fte: dict[str, Any],
     on_banco_atualizado: Callable[[Path], None],
-    renderizar_aba_ia_cb: Callable[[], None],
+    renderizar_aba_ia_cb: Callable[[], None] | None = None,
+    *,
+    modo_dev: bool = False,
 ) -> None:
     """Renderiza a visão `⚙️ Painel & Configurações` completa para FTE & Recadastro."""
     destino = caminho_banco or BANCO_FTE_PADRAO_PATH
 
     st.title("⚙️ Painel & Configurações — FTE & Recadastro")
-    st.caption(
-        "Banco DuckDB isolado (`producao_fte_recadastro.duckdb`), ingestão Multi-CSV/Excel, "
-        "108 agentes padrão, metas por agente e exportação LGPD-safe."
-    )
 
     if resumo is not None:
         k1, k2, k3, k4, k5 = st.columns(5)
@@ -571,23 +536,31 @@ def renderizar_view_painel_fte(
         k4.metric("Equipes / Regionais", f"{resumo['total_equipes_cadastradas']} / {resumo['total_regionais']}")
         k5.metric("Fora da Lista", _fmt_int(resumo["agentes_fora_lista"]))
 
-    tab_banco, tab_agentes, tab_metas, tab_exp, tab_ia = st.tabs(
-        [
-            "🗄️ Banco & Cargas",
-            "👥 Agentes & Aliases",
-            "🎯 Metas & Regras",
-            "⬇️ Exportação",
-            "🤖 Inteligência Artificial",
-        ]
-    )
+    nomes_abas = [
+        "🗄️ Base & Importação",
+        "👥 Agentes & Equipes",
+        "🎯 Metas & Regras",
+        "⬇️ Exportação",
+    ]
+    mostrar_ia = modo_dev and renderizar_aba_ia_cb is not None
+    if mostrar_ia:
+        nomes_abas.append("🤖 Inteligência Artificial")
 
-    with tab_banco:
-        _renderizar_aba_banco_fte(destino, resumo, config_fte, on_banco_atualizado)
-    with tab_agentes:
+    abas = st.tabs(nomes_abas)
+    with abas[0]:
+        _renderizar_aba_banco_fte(
+            destino,
+            resumo,
+            config_fte,
+            on_banco_atualizado,
+            modo_dev=modo_dev,
+        )
+    with abas[1]:
         _renderizar_aba_agentes_fte(destino, on_banco_atualizado)
-    with tab_metas:
+    with abas[2]:
         _renderizar_aba_metas_fte(config_fte)
-    with tab_exp:
+    with abas[3]:
         _renderizar_aba_exportacao_fte(destino, resumo)
-    with tab_ia:
-        renderizar_aba_ia_cb()
+    if mostrar_ia and renderizar_aba_ia_cb is not None:
+        with abas[4]:
+            renderizar_aba_ia_cb()

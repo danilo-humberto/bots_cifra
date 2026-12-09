@@ -101,10 +101,10 @@ PERFIS_CONTRATOS: dict[str, PerfilContrato] = {
         icone="⚡",
         cor_destaque="#0EA5E9",
         descricao=(
-            "Produção de campo de corte, suspensão, supressão e religação em Sergipe "
-            "com metas por Moto/Carro, SLA, faturamento CAPEX/OPEX, mapa e auditoria."
+            "Acompanhamento de produção de campo (corte, suspensão, supressão e religação) "
+            "com metas por Moto/Carro, prazo de atendimento (SLA), faturamento, mapa e auditoria."
         ),
-        subtitulo_sidebar="Corte & Religação • DuckDB + Gemini",
+        subtitulo_sidebar="",
         caminho_banco=RAIZ_PROJETO / "producao_corte.duckdb",
         caminho_config=RAIZ_PROJETO / "config.json",
         migracoes_dir=RAIZ_PROJETO / "migrations",
@@ -141,11 +141,10 @@ PERFIS_CONTRATOS: dict[str, PerfilContrato] = {
         icone="📋",
         cor_destaque="#10B981",
         descricao=(
-            "Operação de campo FTE / Se Liga & Recadastro (Sul, Norte e Metropolitana) "
-            "com carga Multi-CSV/Excel, coalescência de formulários, conversão de vendas "
-            "e deduplicação por NRVISITA."
+            "Acompanhamento das equipes de campo FTE / Se Liga & Recadastro "
+            "(Sul, Norte e Metropolitana) com metas por agente, conversão de vendas, mapa e auditoria."
         ),
-        subtitulo_sidebar="FTE & Recadastro • DuckDB + LGPD-Safe",
+        subtitulo_sidebar="",
         caminho_banco=RAIZ_PROJETO / "producao_fte_recadastro.duckdb",
         caminho_config=RAIZ_PROJETO / "config_fte.json",
         migracoes_dir=RAIZ_PROJETO / "migrations" / "fte",
