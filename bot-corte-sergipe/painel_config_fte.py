@@ -493,6 +493,7 @@ def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
             }
         )
         st.session_state["config_fte"] = salva
+        st.session_state["interaction_id"] = None
         st.success("Configurações salvas em `config_fte.json`!")
 
 
