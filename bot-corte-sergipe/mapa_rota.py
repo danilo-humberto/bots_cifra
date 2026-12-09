@@ -380,6 +380,7 @@ def renderizar_view_mapa_rota(
     resumo: dict[str, Any] | None,
     config_atual: dict[str, Any],
     on_abrir_configuracoes: Callable[[], None],
+    on_voltar_auditoria: Callable[[], None] | None = None,
 ) -> None:
     """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa no Streamlit."""
     st.title("🗺️ Mapa & Rota do Dia")
@@ -407,6 +408,46 @@ def renderizar_view_mapa_rota(
     ciclo_sugerido: str | None = opcoes_base["ciclo_sugerido_gps"]
 
     opcoes_ciclo = ["Todos os ciclos"] + list(reversed(ciclos_disp))
+
+    # Aplica drill-down pendente vindo da Auditoria & Monitoramento antes de instanciar widgets
+    drilldown_ativo: dict[str, Any] | None = None
+    drilldown_pendente = st.session_state.pop("mapa_drilldown_pendente", None)
+    if isinstance(drilldown_pendente, dict):
+        c_alvo = str(drilldown_pendente.get("ciclo") or "").strip()
+        eq_alvo = str(drilldown_pendente.get("equipe") or "").strip()
+        dt_alvo = str(drilldown_pendente.get("data_iso") or "").strip()
+        if c_alvo in opcoes_ciclo:
+            st.session_state["mapa_ciclo_sel"] = c_alvo
+        st.session_state["mapa_regionais_sel"] = []
+        st.session_state["mapa_veiculos_sel"] = []
+        st.session_state["mapa_cidades_sel"] = []
+        st.session_state["mapa_bairros_sel"] = []
+        st.session_state["mapa_atividades_sel"] = []
+        st.session_state["mapa_categorias_sel"] = []
+        st.session_state["mapa_equipes_sel"] = [eq_alvo] if eq_alvo else []
+        st.session_state["mapa_data_sel"] = dt_alvo
+        st.session_state["mapa_drilldown_banner"] = {
+            "ciclo": c_alvo or "Todos os ciclos",
+            "equipe": eq_alvo,
+            "data_iso": dt_alvo,
+            "origem": str(drilldown_pendente.get("origem") or "Auditoria & Monitoramento"),
+        }
+
+    drilldown_ativo = st.session_state.get("mapa_drilldown_banner")
+    if isinstance(drilldown_ativo, dict) and drilldown_ativo.get("equipe"):
+        b_col1, b_col2 = st.columns([4.2, 1.3])
+        with b_col1:
+            dt_txt = drilldown_ativo.get("data_iso") or "todos os dias"
+            st.info(
+                f"🎯 **Drill-down vindo de {drilldown_ativo['origem']}:** "
+                f"exibindo rota de **{drilldown_ativo['equipe']}** (`{dt_txt}` • ciclo `{drilldown_ativo['ciclo']}`)."
+            )
+        with b_col2:
+            if on_voltar_auditoria is not None:
+                if st.button("↩️ Voltar à Auditoria", width="stretch", key="btn_voltar_auditoria_mapa"):
+                    st.session_state.pop("mapa_drilldown_banner", None)
+                    on_voltar_auditoria()
+
     if "mapa_ciclo_sel" not in st.session_state or st.session_state["mapa_ciclo_sel"] not in opcoes_ciclo:
         st.session_state["mapa_ciclo_sel"] = ciclo_sugerido if ciclo_sugerido in opcoes_ciclo else opcoes_ciclo[0]
     if "mapa_clear_lasso_token" not in st.session_state:
@@ -447,6 +488,12 @@ def renderizar_view_mapa_rota(
             placeholder="Moto e Carro",
             key="mapa_veiculos_sel",
         )
+    # Garante que equipes pré-selecionadas via drill-down existam nas opções atuais
+    if "mapa_equipes_sel" in st.session_state:
+        eq_validas = [e for e in st.session_state["mapa_equipes_sel"] if e in opcoes["equipes"]]
+        if eq_validas != st.session_state["mapa_equipes_sel"]:
+            st.session_state["mapa_equipes_sel"] = eq_validas
+
     with f4:
         equipes_sel = st.multiselect(
             "Equipes (selecione 1 + 1 dia p/ Rota)",

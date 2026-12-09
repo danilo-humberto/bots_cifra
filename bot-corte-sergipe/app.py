@@ -1,13 +1,16 @@
-"""Interface Streamlit do Bot Corte Sergipe com navegação limpa em 4 views.
+"""Interface Streamlit do Bot Corte Sergipe com navegação limpa em 5 views.
 
 Arquitetura visual:
-- Sidebar minimalista com 4 views principais:
+- Sidebar minimalista com 5 views principais:
     1. `💬 Chatbot Analítico`: experiência focada de conversa analítica + gráficos interativos.
     2. `📊 Produção & Metas`: painel tático com filtros combinados, KPIs clicáveis, tabela
        hierárquica Regional → Equipe com barra de meta, WhatsApp, PDF Mobile/A4 e cadastro rápido.
     3. `🗺️ Mapa & Rota do Dia`: inteligência geoespacial local (Leaflet + DuckDB, LGPD-safe)
        com modos Canvas/Clusters/Pinos, Rota Cronológica 1 → N e Seleção em Laço (CSV / PDF Mobile).
-    4. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
+    4. `🛡️ Auditoria & Monitoramento`: detector automático de 5 anomalias de campo em SQL
+       (DuckDB, LGPD-safe), tabela paginada com Google Maps e Monitoramento Híbrido
+       (Ritmo do Ciclo + Tempo Real) com drill-down direto para a Rota do Dia.
+    5. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
        cargas (novo ciclo / equipes / reconstrução), exportação consolidada (.csv/.xlsx),
        metas, editor da tabela de preços (`servicos_valores`), veículos e IA.
 """
@@ -60,6 +63,7 @@ from graficos import (
     construir_grafico_altair,
     construir_paineis_metas,
 )
+from auditoria_monitoramento import renderizar_view_auditoria_monitoramento
 from mapa_rota import renderizar_view_mapa_rota
 from painel_producao import renderizar_view_producao_metas
 
@@ -75,6 +79,7 @@ st.set_page_config(
 VIEW_CHAT = "chat"
 VIEW_PRODUCAO = "producao"
 VIEW_MAPA = "mapa"
+VIEW_AUDITORIA = "auditoria"
 VIEW_PAINEL = "painel"
 
 
@@ -153,20 +158,26 @@ def _renderizar_sidebar() -> str:
             VIEW_CHAT: "💬 Chatbot Analítico",
             VIEW_PRODUCAO: "📊 Produção & Metas",
             VIEW_MAPA: "🗺️ Mapa & Rota do Dia",
+            VIEW_AUDITORIA: "🛡️ Auditoria & Monitoramento",
             VIEW_PAINEL: "⚙️ Painel & Configurações",
         }
-        opcoes_views = [VIEW_CHAT, VIEW_PRODUCAO, VIEW_MAPA, VIEW_PAINEL]
-        idx_atual = (
-            opcoes_views.index(st.session_state["view_ativa"])
-            if st.session_state["view_ativa"] in opcoes_views
-            else 0
-        )
+        opcoes_views = [VIEW_CHAT, VIEW_PRODUCAO, VIEW_MAPA, VIEW_AUDITORIA, VIEW_PAINEL]
+        proxima_view = st.session_state.pop("proxima_view_ativa", None)
+        if proxima_view in opcoes_views:
+            st.session_state["view_ativa"] = proxima_view
+            st.session_state["nav_view_radio"] = proxima_view
+        if st.session_state.get("nav_view_radio") not in opcoes_views:
+            st.session_state["nav_view_radio"] = (
+                st.session_state["view_ativa"]
+                if st.session_state["view_ativa"] in opcoes_views
+                else VIEW_CHAT
+            )
         view_escolhida = st.radio(
             "Navegação",
             options=opcoes_views,
-            index=idx_atual,
             format_func=lambda v: rotulos_views[v],
             label_visibility="collapsed",
+            key="nav_view_radio",
         )
         st.session_state["view_ativa"] = view_escolhida
 
@@ -1051,6 +1062,11 @@ def _renderizar_view_painel() -> None:
         _renderizar_aba_ia()
 
 
+def _navegar_para_view(destino: str) -> None:
+    st.session_state["proxima_view_ativa"] = destino
+    st.rerun()
+
+
 def main() -> None:
     _inicializar_estado()
     view_ativa = _renderizar_sidebar()
@@ -1061,16 +1077,12 @@ def main() -> None:
         banco_ativo_str: str | None = st.session_state["banco_ativo"]
         caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
 
-        def _abrir_cfg() -> None:
-            st.session_state["view_ativa"] = VIEW_PAINEL
-            st.rerun()
-
         renderizar_view_producao_metas(
             caminho_banco=caminho_banco,
             resumo=st.session_state["resumo_banco"],
             pendencias=st.session_state["pendencias_banco"],
             config_atual=st.session_state["config"],
-            on_abrir_configuracoes=_abrir_cfg,
+            on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
             on_banco_atualizado=_recarregar_resumo_banco,
             on_resetar_ia=_resetar_contexto_ia,
         )
@@ -1078,15 +1090,36 @@ def main() -> None:
         banco_ativo_str = st.session_state["banco_ativo"]
         caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
 
-        def _abrir_cfg_mapa() -> None:
-            st.session_state["view_ativa"] = VIEW_PAINEL
-            st.rerun()
-
         renderizar_view_mapa_rota(
             caminho_banco=caminho_banco,
             resumo=st.session_state["resumo_banco"],
             config_atual=st.session_state["config"],
-            on_abrir_configuracoes=_abrir_cfg_mapa,
+            on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
+            on_voltar_auditoria=lambda: _navegar_para_view(VIEW_AUDITORIA),
+        )
+    elif view_ativa == VIEW_AUDITORIA:
+        banco_ativo_str = st.session_state["banco_ativo"]
+        caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
+
+        def _abrir_rota_no_mapa(
+            ciclo_alvo: str | None,
+            equipe_alvo: str,
+            data_iso_alvo: str | None,
+        ) -> None:
+            st.session_state["mapa_drilldown_pendente"] = {
+                "ciclo": ciclo_alvo or "Todos os ciclos",
+                "equipe": equipe_alvo,
+                "data_iso": data_iso_alvo or "",
+                "origem": "Auditoria & Monitoramento",
+            }
+            _navegar_para_view(VIEW_MAPA)
+
+        renderizar_view_auditoria_monitoramento(
+            caminho_banco=caminho_banco,
+            resumo=st.session_state["resumo_banco"],
+            config_atual=st.session_state["config"],
+            on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
+            on_abrir_rota_mapa=_abrir_rota_no_mapa,
         )
     else:
         _renderizar_view_painel()
