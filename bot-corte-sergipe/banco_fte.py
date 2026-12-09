@@ -3422,6 +3422,784 @@ def consultar_ranking_fte(
 
 
 # -----------------------------------------------------------------------------
+# Painel de Produção, Metas & Relatórios FTE (Fase 9 — 100% LGPD-Safe)
+# -----------------------------------------------------------------------------
+_ORDEM_REGIONAIS_FTE: tuple[str, ...] = (
+    "REGIONAL SUL",
+    "REGIONAL NORTE",
+    "REGIONAL METROPOLITANA",
+)
+
+_MAPA_ALIAS_REGIONAL_FTE: dict[str, str] = {
+    "SUL": "REGIONAL SUL",
+    "REGIONAL SUL": "REGIONAL SUL",
+    "NORTE": "REGIONAL NORTE",
+    "REGIONAL NORTE": "REGIONAL NORTE",
+    "METROPOLITANA": "REGIONAL METROPOLITANA",
+    "METROPOLITANO": "REGIONAL METROPOLITANA",
+    "REGIONAL METROPOLITANA": "REGIONAL METROPOLITANA",
+    "METRO": "REGIONAL METROPOLITANA",
+    "SEM CADASTRO": "SEM CADASTRO",
+}
+
+
+def _ordenar_regionais_fte(regionais: Sequence[str]) -> list[str]:
+    """Ordena regionais seguindo a ordem oficial (Sul, Norte, Metropolitana) e SEM CADASTRO ao final."""
+    ordem_map = {reg: idx for idx, reg in enumerate(_ORDEM_REGIONAIS_FTE)}
+    unicas = {str(r).strip() for r in regionais if str(r or "").strip()}
+
+    def _chave(reg: str) -> tuple[int, int, str]:
+        norm = normalizar_nome_fte(reg)
+        if norm == "SEM CADASTRO":
+            return (2, 0, norm)
+        if norm in ordem_map:
+            return (0, ordem_map[norm], norm)
+        return (1, 0, norm)
+
+    return sorted(unicas, key=_chave)
+
+
+def _normalizar_filtro_regionais_fte(regionais: Sequence[str] | None) -> set[str]:
+    """Normaliza nomes curtos ou completos de regionais para filtragem consistente."""
+    resultado: set[str] = set()
+    for reg in regionais or ():
+        norm = normalizar_nome_fte(reg)
+        if not norm:
+            continue
+        resultado.add(_MAPA_ALIAS_REGIONAL_FTE.get(norm, norm))
+        resultado.add(norm)
+    return resultado
+
+
+def _higienizar_lista_municipios(valores: Any) -> list[str]:
+    """Higieniza listas retornadas por DuckDB `LIST(DISTINCT ...)` removendo nulos e vazios."""
+    if valores is None:
+        return []
+    unicos: set[str] = set()
+    for item in valores:
+        if item is None:
+            continue
+        txt = str(item).strip()
+        if txt:
+            unicos.add(txt)
+    return sorted(unicos, key=lambda x: normalizar_nome_fte(x))
+
+
+def _formatar_data_br_iso(data_iso: str) -> str:
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", str(data_iso or "").strip())
+    if not m:
+        return str(data_iso or "")
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}"
+
+
+def _formatar_periodo_label_fte(
+    data_inicio: str | None,
+    data_fim: str | None,
+    datas_encontradas: Sequence[str],
+) -> str:
+    """Formata o rótulo legível do período selecionado em DD/MM/AAAA."""
+    di = data_inicio or (datas_encontradas[0] if datas_encontradas else None)
+    df_ = data_fim or (datas_encontradas[-1] if datas_encontradas else None)
+    if di and df_:
+        if di == df_:
+            return _formatar_data_br_iso(di)
+        return f"{_formatar_data_br_iso(di)} a {_formatar_data_br_iso(df_)}"
+    if di:
+        return f"A partir de {_formatar_data_br_iso(di)}"
+    if df_:
+        return f"Até {_formatar_data_br_iso(df_)}"
+    return "Todo o período"
+
+
+def obter_opcoes_filtros_painel_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+) -> dict[str, Any]:
+    """Retorna opções de filtros dinâmicos do painel `Produção & Metas` FTE (100% LGPD-safe)."""
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    if not banco_fte_existe_e_valido(destino):
+        return {
+            "datas_disponiveis": [],
+            "data_min": None,
+            "data_max": None,
+            "arquivos": [],
+            "nomes_arquivos": [],
+            "regionais": [],
+            "equipes": [],
+            "equipes_por_regional": {},
+            "classificacoes": list(CLASSIFICACOES_FTE),
+            "municipios": [],
+        }
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        datas_disp = _obter_datas_disponiveis_con(con)
+        di = _normalizar_data_filtro_fte(data_inicio, datas_disp) if data_inicio else None
+        df_ = _normalizar_data_filtro_fte(data_fim, datas_disp) if data_fim else None
+
+        arquivos_rows = con.execute(
+            f"""
+            SELECT id_arquivo, nome_arquivo, total_registros_validos
+            FROM {TABELA_ARQUIVOS_FTE}
+            ORDER BY carregado_em DESC, nome_arquivo ASC
+            """
+        ).fetchall()
+        arquivos_lista = [
+            {
+                "id_arquivo": str(r[0]),
+                "nome_arquivo": str(r[1]),
+                "total_registros_validos": int(r[2] or 0),
+            }
+            for r in arquivos_rows
+        ]
+        nomes_arquivos = sorted({a["nome_arquivo"] for a in arquivos_lista})
+
+        ag_rows = con.execute(
+            f"""
+            SELECT DISTINCT regional, equipe
+            FROM {TABELA_AGENTES_FTE}
+            WHERE COALESCE(ativo, TRUE) = TRUE
+            ORDER BY regional ASC, equipe ASC
+            """
+        ).fetchall()
+
+        conds_vis: list[str] = ["municipio IS NOT NULL", "TRIM(municipio) <> ''"]
+        params_vis: list[Any] = []
+        if di:
+            conds_vis.append("data_iso >= ?")
+            params_vis.append(di)
+        if df_:
+            conds_vis.append("data_iso <= ?")
+            params_vis.append(df_)
+        where_mun = f"WHERE {' AND '.join(conds_vis)}"
+        mun_rows = con.execute(
+            f"SELECT DISTINCT TRIM(municipio) AS mun FROM {VIEW_VISITAS_FTE} {where_mun} ORDER BY 1",
+            params_vis,
+        ).fetchall()
+        municipios_raw = [str(r[0]).strip() for r in mun_rows if r[0] and str(r[0]).strip()]
+
+        fora_count = int(
+            con.execute(
+                f"SELECT COUNT(*) FROM {VIEW_VISITAS_FTE} WHERE agente_cadastrado = FALSE"
+            ).fetchone()[0]
+            or 0
+        )
+
+    regionais_set: set[str] = set()
+    equipes_set: set[str] = set()
+    equipes_por_regional: dict[str, set[str]] = {}
+    for reg, eq in ag_rows:
+        reg_s = str(reg or "").strip()
+        eq_s = str(eq or "").strip()
+        if not reg_s or not eq_s:
+            continue
+        regionais_set.add(reg_s)
+        equipes_set.add(eq_s)
+        equipes_por_regional.setdefault(reg_s, set()).add(eq_s)
+
+    if fora_count > 0:
+        regionais_set.add("SEM CADASTRO")
+        equipes_set.add("SEM CADASTRO")
+        equipes_por_regional.setdefault("SEM CADASTRO", set()).add("SEM CADASTRO")
+
+    regionais_ord = _ordenar_regionais_fte(list(regionais_set))
+    eq_por_reg_ord = {
+        reg: sorted(equipes_por_regional.get(reg, set()))
+        for reg in regionais_ord
+    }
+
+    return {
+        "datas_disponiveis": datas_disp,
+        "data_min": datas_disp[0] if datas_disp else None,
+        "data_max": datas_disp[-1] if datas_disp else None,
+        "arquivos": arquivos_lista,
+        "nomes_arquivos": nomes_arquivos,
+        "regionais": regionais_ord,
+        "equipes": sorted(equipes_set),
+        "equipes_por_regional": eq_por_reg_ord,
+        "classificacoes": list(CLASSIFICACOES_FTE),
+        "municipios": sorted(municipios_raw, key=lambda m: normalizar_nome_fte(m)),
+    }
+
+
+def consultar_painel_producao_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    arquivos: Sequence[str] | None = None,
+    regionais: Sequence[str] | None = None,
+    equipes: Sequence[str] | None = None,
+    classificacoes: Sequence[str] | None = None,
+    municipios: Sequence[str] | None = None,
+    busca_agente: str | None = None,
+    meta_por_agente: int = 50,
+    ocultar_zerados: bool = False,
+    incluir_fora_lista_na_tabela: bool = True,
+) -> dict[str, Any]:
+    """Consulta agregada 100% LGPD-safe para a visão `Produção & Metas` do FTE & Recadastro."""
+    meta_eff = max(0, int(meta_por_agente))
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+
+    retorno_vazio = {
+        "encontrado": False,
+        "periodo_label": "Sem dados",
+        "meta_por_agente": meta_eff,
+        "filtros_aplicados": {},
+        "kpis": {
+            "total": 0,
+            "vendas": 0,
+            "ausente": 0,
+            "recusa": 0,
+            "fraude": 0,
+            "outros": 0,
+            "taxa_conversao_pct": 0.0,
+            "pct_ausente": 0.0,
+            "pct_recusa": 0.0,
+            "pct_fraude": 0.0,
+            "pct_outros": 0.0,
+            "total_regionais": 0,
+            "total_equipes": 0,
+            "agentes_cadastrados": 0,
+            "agentes_exibidos": 0,
+            "agentes_ativos": 0,
+            "agentes_bateram_meta": 0,
+            "meta_total": 0,
+            "pct_meta_geral": 0.0,
+            "total_visitas_fora_lista": 0,
+            "agentes_fora_lista_no_recorte": 0,
+        },
+        "regionais": [],
+        "equipes": [],
+        "agentes": [],
+        "detalhes_equipe_unica": None,
+        "agentes_fora_lista": [],
+    }
+
+    if not banco_fte_existe_e_valido(destino):
+        return retorno_vazio
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        total_banco = int(con.execute(f"SELECT COUNT(*) FROM {VIEW_VISITAS_FTE}").fetchone()[0] or 0)
+        if total_banco == 0:
+            retorno_vazio["agentes_fora_lista"] = []
+            return retorno_vazio
+
+        datas_disp = _obter_datas_disponiveis_con(con)
+        di = _normalizar_data_filtro_fte(data_inicio, datas_disp) if data_inicio else None
+        df_ = _normalizar_data_filtro_fte(data_fim, datas_disp) if data_fim else None
+        if di and df_ and di > df_:
+            raise ValueError(f"Período inválido: data inicial ({di}) é posterior à data final ({df_}).")
+
+        # Cláusulas de filtro sobre `vw_visitas_fte_enriquecida`
+        conds_vis: list[str] = []
+        params_vis: list[Any] = []
+        filtros_apl: dict[str, Any] = {}
+
+        if di:
+            conds_vis.append("data_iso >= ?")
+            params_vis.append(di)
+            filtros_apl["data_inicio"] = di
+        if df_:
+            conds_vis.append("data_iso <= ?")
+            params_vis.append(df_)
+            filtros_apl["data_fim"] = df_
+
+        arqs_limpos = [str(a).strip() for a in (arquivos or ()) if str(a or "").strip()]
+        if arqs_limpos:
+            ph = ", ".join(["?"] * len(arqs_limpos))
+            conds_vis.append(f"(nome_arquivo IN ({ph}) OR id_arquivo IN ({ph}))")
+            params_vis.extend(arqs_limpos)
+            params_vis.extend(arqs_limpos)
+            filtros_apl["arquivos"] = arqs_limpos
+
+        cls_limpas: list[str] = []
+        for c in (classificacoes or ()):
+            c_norm = _normalizar_classificacao_fte(c)
+            if c_norm and c_norm not in cls_limpas:
+                cls_limpas.append(c_norm)
+        if cls_limpas:
+            ph = ", ".join(["?"] * len(cls_limpas))
+            conds_vis.append(f"classificacao IN ({ph})")
+            params_vis.extend(cls_limpas)
+            filtros_apl["classificacoes"] = cls_limpas
+
+        muns_norm = [normalizar_nome_fte(m) for m in (municipios or ()) if normalizar_nome_fte(m)]
+        if muns_norm:
+            ph = ", ".join(["?"] * len(muns_norm))
+            conds_vis.append(f"UPPER(strip_accents(COALESCE(municipio, ''))) IN ({ph})")
+            params_vis.extend(muns_norm)
+            filtros_apl["municipios"] = [str(m).strip() for m in (municipios or ()) if str(m or "").strip()]
+
+        where_vis_base = f"WHERE {' AND '.join(conds_vis)}" if conds_vis else ""
+        and_or_where = "AND" if where_vis_base else "WHERE"
+
+        # Cadastro completo de agentes ativos
+        agentes_rows = con.execute(
+            f"""
+            SELECT nome_oficial_norm, nome_oficial, regional, equipe, aliases_json
+            FROM {TABELA_AGENTES_FTE}
+            WHERE COALESCE(ativo, TRUE) = TRUE
+            ORDER BY regional ASC, equipe ASC, nome_oficial ASC
+            """
+        ).fetchall()
+
+        # Agregação de visitas por agente cadastrado no recorte
+        vis_cad_rows = con.execute(
+            f"""
+            SELECT
+                agente_oficial_norm,
+                COUNT(*) AS total,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_trabalhados,
+                LIST(DISTINCT NULLIF(TRIM(municipio), ''))
+                    FILTER (WHERE NULLIF(TRIM(municipio), '') IS NOT NULL) AS municipios_lista
+            FROM {VIEW_VISITAS_FTE}
+            {where_vis_base}
+            {and_or_where} agente_cadastrado = TRUE
+            GROUP BY agente_oficial_norm
+            """,
+            params_vis,
+        ).fetchall()
+
+        # Agregação de visitas fora da lista no recorte
+        vis_fora_rows = con.execute(
+            f"""
+            SELECT
+                agente_norm,
+                MIN(agente_original) AS agente_original,
+                COUNT(*) AS total,
+                SUM(CASE WHEN classificacao = 'VENDAS' THEN 1 ELSE 0 END) AS vendas,
+                SUM(CASE WHEN classificacao = 'AUSENTE' THEN 1 ELSE 0 END) AS ausente,
+                SUM(CASE WHEN classificacao = 'RECUSA' THEN 1 ELSE 0 END) AS recusa,
+                SUM(CASE WHEN classificacao = 'FRAUDE' THEN 1 ELSE 0 END) AS fraude,
+                SUM(CASE WHEN classificacao = 'OUTROS' THEN 1 ELSE 0 END) AS outros,
+                COUNT(DISTINCT NULLIF(data_iso, '')) AS dias_trabalhados,
+                LIST(DISTINCT NULLIF(TRIM(municipio), ''))
+                    FILTER (WHERE NULLIF(TRIM(municipio), '') IS NOT NULL) AS municipios_lista
+            FROM {VIEW_VISITAS_FTE}
+            {where_vis_base}
+            {and_or_where} agente_cadastrado = FALSE
+            GROUP BY agente_norm
+            ORDER BY total DESC, agente_original ASC
+            """,
+            params_vis,
+        ).fetchall()
+
+        # Pendências globais (para alerta proativo no topo)
+        fora_global_rows = con.execute(
+            f"""
+            SELECT
+                agente_norm,
+                agente_original,
+                total_registros,
+                total_vendas,
+                ultima_data
+            FROM {VIEW_FORA_LISTA_FTE}
+            """
+        ).fetchall()
+
+        agentes_fora_lista = [
+            {
+                "agente_norm": str(r[0] or ""),
+                "agente_original": str(r[1] or ""),
+                "total_registros": int(r[2] or 0),
+                "total_vendas": int(r[3] or 0),
+                "ultima_data": str(r[4] or ""),
+            }
+            for r in fora_global_rows
+        ]
+
+        # Mapa de produção por agente cadastrado
+        mapa_cad_vis: dict[str, dict[str, Any]] = {}
+        for r in vis_cad_rows:
+            if not r[0]:
+                continue
+            mapa_cad_vis[str(r[0])] = {
+                "total": int(r[1] or 0),
+                "vendas": int(r[2] or 0),
+                "ausente": int(r[3] or 0),
+                "recusa": int(r[4] or 0),
+                "fraude": int(r[5] or 0),
+                "outros": int(r[6] or 0),
+                "dias_trabalhados": int(r[7] or 0),
+                "municipios": _higienizar_lista_municipios(r[8]),
+            }
+
+        reg_filtro_set = _normalizar_filtro_regionais_fte(regionais)
+        eq_filtro_set = {normalizar_nome_fte(e) for e in (equipes or ()) if normalizar_nome_fte(e)}
+        busca_norm = normalizar_nome_fte(busca_agente) if busca_agente and str(busca_agente).strip() else ""
+
+        if reg_filtro_set:
+            filtros_apl["regionais"] = [str(r).strip() for r in (regionais or ()) if str(r or "").strip()]
+        if eq_filtro_set:
+            filtros_apl["equipes"] = [str(e).strip() for e in (equipes or ()) if str(e or "").strip()]
+        if busca_norm:
+            filtros_apl["busca_agente"] = str(busca_agente).strip()
+        if ocultar_zerados:
+            filtros_apl["ocultar_zerados"] = True
+
+        # Agrupar agentes cadastrados por (regional, equipe)
+        por_eq_cad: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for norm, nome_of, reg, eq, aliases_json in agentes_rows:
+            reg_s = str(reg or "").strip()
+            eq_s = str(eq or "").strip()
+            nome_s = str(nome_of or "").strip()
+            norm_s = str(norm or "").strip()
+
+            reg_norm = normalizar_nome_fte(reg_s)
+            if reg_filtro_set and _MAPA_ALIAS_REGIONAL_FTE.get(reg_norm, reg_norm) not in reg_filtro_set and reg_norm not in reg_filtro_set:
+                continue
+            if eq_filtro_set and normalizar_nome_fte(eq_s) not in eq_filtro_set:
+                continue
+
+            aliases_list: list[str] = []
+            if aliases_json:
+                try:
+                    parsed = json.loads(aliases_json)
+                    if isinstance(parsed, list):
+                        aliases_list = [str(a).strip() for a in parsed if str(a or "").strip()]
+                except json.JSONDecodeError:
+                    aliases_list = []
+
+            if busca_norm:
+                match_nome = busca_norm in norm_s
+                match_eq = busca_norm in normalizar_nome_fte(eq_s)
+                match_alias = any(busca_norm in normalizar_nome_fte(al) for al in aliases_list)
+                if not (match_nome or match_eq or match_alias):
+                    continue
+
+            st_vis = mapa_cad_vis.get(norm_s, {})
+            tot = int(st_vis.get("total", 0))
+            ven = int(st_vis.get("vendas", 0))
+            aus = int(st_vis.get("ausente", 0))
+            rec = int(st_vis.get("recusa", 0))
+            fra = int(st_vis.get("fraude", 0))
+            out = int(st_vis.get("outros", 0))
+            dias = int(st_vis.get("dias_trabalhados", 0))
+            muns = list(st_vis.get("municipios", []))
+
+            # Quando há filtro de município ou classificação ou arquivo ativo, agentes com 0 visitas no recorte
+            # ainda compõem o efetivo da equipe (para meta proporcional); ocultar_zerados controla a exibição.
+            pct_meta = _taxa_pct(tot, meta_eff, casas=1) if meta_eff > 0 else (100.0 if tot >= 0 else 0.0)
+            bateu = tot >= meta_eff
+
+            item_ag = {
+                "nome": nome_s,
+                "nome_norm": norm_s,
+                "regional": reg_s,
+                "equipe": eq_s,
+                "agente_cadastrado": True,
+                "aliases": aliases_list,
+                "vendas": ven,
+                "ausente": aus,
+                "recusa": rec,
+                "fraude": fra,
+                "outros": out,
+                "total": tot,
+                "taxa_conversao_pct": _taxa_pct(ven, tot, casas=1),
+                "meta": meta_eff,
+                "pct_meta": pct_meta,
+                "saldo_meta": max(0, meta_eff - tot),
+                "excedente": max(0, tot - meta_eff),
+                "bateu_meta": bateu,
+                "dias_trabalhados": dias,
+                "media_diaria": round(tot / dias, 1) if dias > 0 else 0.0,
+                "municipios": muns,
+                "municipios_str": ", ".join(muns) if muns else "—",
+            }
+            por_eq_cad.setdefault((reg_s, eq_s), []).append(item_ag)
+
+        # Construir estruturas de Equipe e Regional mantendo a meta proporcional sobre os agentes cadastrados!
+        por_regional_eqs: dict[str, list[dict[str, Any]]] = {}
+        equipes_planas: list[dict[str, Any]] = []
+        agentes_planos: list[dict[str, Any]] = []
+
+        for (reg_s, eq_s), ags_todos in por_eq_cad.items():
+            ags_exibidos = [a for a in ags_todos if a["total"] > 0] if ocultar_zerados else list(ags_todos)
+            if ocultar_zerados and not ags_exibidos:
+                continue
+
+            tot_eq = sum(a["total"] for a in ags_todos)
+            ven_eq = sum(a["vendas"] for a in ags_todos)
+            aus_eq = sum(a["ausente"] for a in ags_todos)
+            rec_eq = sum(a["recusa"] for a in ags_todos)
+            fra_eq = sum(a["fraude"] for a in ags_todos)
+            out_eq = sum(a["outros"] for a in ags_todos)
+            n_cad = len(ags_todos)
+            n_ativos = sum(1 for a in ags_todos if a["total"] > 0)
+            n_bateram = sum(1 for a in ags_todos if a["bateu_meta"])
+            meta_eq = meta_eff * n_cad
+            pct_meta_eq = _taxa_pct(tot_eq, meta_eq, casas=1) if meta_eq > 0 else (100.0 if tot_eq >= 0 else 0.0)
+            muns_eq = sorted({m for a in ags_todos for m in a["municipios"]}, key=lambda x: normalizar_nome_fte(x))
+
+            eq_dict = {
+                "regional": reg_s,
+                "equipe": eq_s,
+                "eh_sem_cadastro": False,
+                "agentes_cadastrados": n_cad,
+                "agentes_exibidos": len(ags_exibidos),
+                "agentes_ativos": n_ativos,
+                "agentes_bateram_meta": n_bateram,
+                "vendas": ven_eq,
+                "ausente": aus_eq,
+                "recusa": rec_eq,
+                "fraude": fra_eq,
+                "outros": out_eq,
+                "total": tot_eq,
+                "taxa_conversao_pct": _taxa_pct(ven_eq, tot_eq, casas=1),
+                "meta_equipe": meta_eq,
+                "pct_meta": pct_meta_eq,
+                "saldo_meta": max(0, meta_eq - tot_eq),
+                "bateu_meta": tot_eq >= meta_eq,
+                "municipios": muns_eq,
+                "municipios_str": ", ".join(muns_eq) if muns_eq else "—",
+                "agentes": sorted(ags_exibidos, key=lambda x: (-x["total"], -x["vendas"], x["nome"])),
+            }
+            por_regional_eqs.setdefault(reg_s, []).append(eq_dict)
+            equipes_planas.append(eq_dict)
+            agentes_planos.extend(ags_exibidos)
+
+        # Agentes fora da lista no recorte (bloco SEM CADASTRO)
+        agentes_fora_no_recorte: list[dict[str, Any]] = []
+        if incluir_fora_lista_na_tabela:
+            pode_sem_cad = (
+                (not reg_filtro_set or "SEM CADASTRO" in reg_filtro_set)
+                and (not eq_filtro_set or "SEM CADASTRO" in eq_filtro_set)
+            )
+            if pode_sem_cad:
+                for r in vis_fora_rows:
+                    norm_f = str(r[0] or "")
+                    nome_orig_f = str(r[1] or norm_f)
+                    if busca_norm and busca_norm not in norm_f and busca_norm not in normalizar_nome_fte(nome_orig_f):
+                        continue
+                    tot_f = int(r[2] or 0)
+                    if ocultar_zerados and tot_f <= 0:
+                        continue
+                    ven_f = int(r[3] or 0)
+                    aus_f = int(r[4] or 0)
+                    rec_f = int(r[5] or 0)
+                    fra_f = int(r[6] or 0)
+                    out_f = int(r[7] or 0)
+                    dias_f = int(r[8] or 0)
+                    muns_f = _higienizar_lista_municipios(r[9])
+                    agentes_fora_no_recorte.append(
+                        {
+                            "nome": nome_orig_f,
+                            "nome_norm": norm_f,
+                            "regional": "SEM CADASTRO",
+                            "equipe": "SEM CADASTRO",
+                            "agente_cadastrado": False,
+                            "aliases": [],
+                            "vendas": ven_f,
+                            "ausente": aus_f,
+                            "recusa": rec_f,
+                            "fraude": fra_f,
+                            "outros": out_f,
+                            "total": tot_f,
+                            "taxa_conversao_pct": _taxa_pct(ven_f, tot_f, casas=1),
+                            "meta": 0,
+                            "pct_meta": 0.0,
+                            "saldo_meta": 0,
+                            "excedente": 0,
+                            "bateu_meta": False,
+                            "dias_trabalhados": dias_f,
+                            "media_diaria": round(tot_f / dias_f, 1) if dias_f > 0 else 0.0,
+                            "municipios": muns_f,
+                            "municipios_str": ", ".join(muns_f) if muns_f else "—",
+                        }
+                    )
+
+        if agentes_fora_no_recorte:
+            tot_sc = sum(a["total"] for a in agentes_fora_no_recorte)
+            ven_sc = sum(a["vendas"] for a in agentes_fora_no_recorte)
+            aus_sc = sum(a["ausente"] for a in agentes_fora_no_recorte)
+            rec_sc = sum(a["recusa"] for a in agentes_fora_no_recorte)
+            fra_sc = sum(a["fraude"] for a in agentes_fora_no_recorte)
+            out_sc = sum(a["outros"] for a in agentes_fora_no_recorte)
+            muns_sc = sorted(
+                {m for a in agentes_fora_no_recorte for m in a["municipios"]},
+                key=lambda x: normalizar_nome_fte(x),
+            )
+            eq_sem_cad = {
+                "regional": "SEM CADASTRO",
+                "equipe": "SEM CADASTRO",
+                "eh_sem_cadastro": True,
+                "agentes_cadastrados": 0,
+                "agentes_exibidos": len(agentes_fora_no_recorte),
+                "agentes_ativos": len(agentes_fora_no_recorte),
+                "agentes_bateram_meta": 0,
+                "vendas": ven_sc,
+                "ausente": aus_sc,
+                "recusa": rec_sc,
+                "fraude": fra_sc,
+                "outros": out_sc,
+                "total": tot_sc,
+                "taxa_conversao_pct": _taxa_pct(ven_sc, tot_sc, casas=1),
+                "meta_equipe": 0,
+                "pct_meta": 0.0,
+                "saldo_meta": 0,
+                "bateu_meta": False,
+                "municipios": muns_sc,
+                "municipios_str": ", ".join(muns_sc) if muns_sc else "—",
+                "agentes": sorted(agentes_fora_no_recorte, key=lambda x: (-x["total"], x["nome"])),
+            }
+            por_regional_eqs.setdefault("SEM CADASTRO", []).append(eq_sem_cad)
+            equipes_planas.append(eq_sem_cad)
+            agentes_planos.extend(agentes_fora_no_recorte)
+
+        # Estruturar Regionais na ordem oficial
+        regionais_estruturadas: list[dict[str, Any]] = []
+        for reg_nome in _ordenar_regionais_fte(list(por_regional_eqs.keys())):
+            eqs_r = por_regional_eqs[reg_nome]
+            tot_r = sum(e["total"] for e in eqs_r)
+            ven_r = sum(e["vendas"] for e in eqs_r)
+            aus_r = sum(e["ausente"] for e in eqs_r)
+            rec_r = sum(e["recusa"] for e in eqs_r)
+            fra_r = sum(e["fraude"] for e in eqs_r)
+            out_r = sum(e["outros"] for e in eqs_r)
+            ag_cad_r = sum(e["agentes_cadastrados"] for e in eqs_r)
+            ag_exib_r = sum(e["agentes_exibidos"] for e in eqs_r)
+            ag_at_r = sum(e["agentes_ativos"] for e in eqs_r)
+            ag_bat_r = sum(e["agentes_bateram_meta"] for e in eqs_r)
+            meta_r = sum(e["meta_equipe"] for e in eqs_r)
+            pct_meta_r = _taxa_pct(tot_r, meta_r, casas=1) if meta_r > 0 else 0.0
+            muns_r = sorted({m for e in eqs_r for m in e["municipios"]}, key=lambda x: normalizar_nome_fte(x))
+
+            regionais_estruturadas.append(
+                {
+                    "regional": reg_nome,
+                    "eh_sem_cadastro": reg_nome == "SEM CADASTRO",
+                    "total_equipes": len(eqs_r),
+                    "agentes_cadastrados": ag_cad_r,
+                    "agentes_exibidos": ag_exib_r,
+                    "agentes_ativos": ag_at_r,
+                    "agentes_bateram_meta": ag_bat_r,
+                    "vendas": ven_r,
+                    "ausente": aus_r,
+                    "recusa": rec_r,
+                    "fraude": fra_r,
+                    "outros": out_r,
+                    "total": tot_r,
+                    "taxa_conversao_pct": _taxa_pct(ven_r, tot_r, casas=1),
+                    "meta_regional": meta_r,
+                    "pct_meta": pct_meta_r,
+                    "saldo_meta": max(0, meta_r - tot_r),
+                    "bateu_meta": tot_r >= meta_r if meta_r > 0 else False,
+                    "municipios": muns_r,
+                    "municipios_str": ", ".join(muns_r) if muns_r else "—",
+                    "equipes": sorted(eqs_r, key=lambda e: (-e["total"], -e["pct_meta"], e["equipe"])),
+                }
+            )
+
+        # KPIs consolidados
+        tot_g = sum(e["total"] for e in equipes_planas)
+        ven_g = sum(e["vendas"] for e in equipes_planas)
+        aus_g = sum(e["ausente"] for e in equipes_planas)
+        rec_g = sum(e["recusa"] for e in equipes_planas)
+        fra_g = sum(e["fraude"] for e in equipes_planas)
+        out_g = sum(e["outros"] for e in equipes_planas)
+        ag_cad_g = sum(e["agentes_cadastrados"] for e in equipes_planas)
+        ag_exib_g = sum(e["agentes_exibidos"] for e in equipes_planas)
+        ag_at_g = sum(e["agentes_ativos"] for e in equipes_planas)
+        ag_bat_g = sum(e["agentes_bateram_meta"] for e in equipes_planas)
+        meta_g = sum(e["meta_equipe"] for e in equipes_planas)
+        pct_meta_g = _taxa_pct(tot_g, meta_g, casas=1) if meta_g > 0 else 0.0
+        tot_fora_g = sum(a["total"] for a in agentes_fora_no_recorte)
+
+        # Detalhes de Equipe Única (para PDF Mobile de 1 página)
+        equipes_cadastradas_no_recorte = [e for e in equipes_planas if not e["eh_sem_cadastro"]]
+        detalhes_equipe_unica: dict[str, Any] | None = None
+        if len(equipes_cadastradas_no_recorte) == 1 and not agentes_fora_no_recorte:
+            eq_u = equipes_cadastradas_no_recorte[0]
+            conds_eq = list(conds_vis) + [
+                "agente_cadastrado = TRUE",
+                "UPPER(strip_accents(COALESCE(equipe, ''))) = ?",
+            ]
+            params_eq = list(params_vis) + [normalizar_nome_fte(eq_u["equipe"])]
+            where_eq = f"WHERE {' AND '.join(conds_eq)}"
+
+            top_ap_rows = con.execute(
+                f"""
+                SELECT tipo_apontamento, COUNT(*) AS qtd
+                FROM {VIEW_VISITAS_FTE}
+                {where_eq}
+                GROUP BY tipo_apontamento
+                ORDER BY qtd DESC, tipo_apontamento ASC
+                LIMIT 5
+                """,
+                params_eq,
+            ).fetchall()
+
+            top_mun_rows = con.execute(
+                f"""
+                SELECT COALESCE(NULLIF(TRIM(municipio), ''), '(Não informado)') AS mun, COUNT(*) AS qtd
+                FROM {VIEW_VISITAS_FTE}
+                {where_eq}
+                GROUP BY 1
+                ORDER BY qtd DESC, 1 ASC
+                LIMIT 5
+                """,
+                params_eq,
+            ).fetchall()
+
+            detalhes_equipe_unica = {
+                **eq_u,
+                "top_apontamentos": [
+                    {"tipo_apontamento": str(r[0] or "N/I"), "qtd": int(r[1] or 0)}
+                    for r in top_ap_rows
+                ],
+                "top_municipios": [
+                    {"municipio": str(r[0] or "N/I"), "qtd": int(r[1] or 0)}
+                    for r in top_mun_rows
+                ],
+            }
+
+        datas_encontradas = [d for d in datas_disp if (not di or d >= di) and (not df_ or d <= df_)]
+        periodo_label = _formatar_periodo_label_fte(di, df_, datas_encontradas)
+
+    return {
+        "encontrado": len(equipes_planas) > 0,
+        "periodo_label": periodo_label,
+        "meta_por_agente": meta_eff,
+        "filtros_aplicados": filtros_apl,
+        "kpis": {
+            "total": tot_g,
+            "vendas": ven_g,
+            "ausente": aus_g,
+            "recusa": rec_g,
+            "fraude": fra_g,
+            "outros": out_g,
+            "taxa_conversao_pct": _taxa_pct(ven_g, tot_g, casas=1),
+            "pct_ausente": _taxa_pct(aus_g, tot_g, casas=1),
+            "pct_recusa": _taxa_pct(rec_g, tot_g, casas=1),
+            "pct_fraude": _taxa_pct(fra_g, tot_g, casas=1),
+            "pct_outros": _taxa_pct(out_g, tot_g, casas=1),
+            "total_regionais": len(regionais_estruturadas),
+            "total_equipes": len(equipes_planas),
+            "agentes_cadastrados": ag_cad_g,
+            "agentes_exibidos": ag_exib_g,
+            "agentes_ativos": ag_at_g,
+            "agentes_bateram_meta": ag_bat_g,
+            "meta_total": meta_g,
+            "pct_meta_geral": pct_meta_g,
+            "total_visitas_fora_lista": tot_fora_g,
+            "agentes_fora_lista_no_recorte": len(agentes_fora_no_recorte),
+        },
+        "regionais": regionais_estruturadas,
+        "equipes": equipes_planas,
+        "agentes": agentes_planos,
+        "detalhes_equipe_unica": detalhes_equipe_unica,
+        "agentes_fora_lista": agentes_fora_lista,
+    }
+
+
+# -----------------------------------------------------------------------------
 # Text-to-SQL Seguro FTE (Somente Leitura + Whitelist AST + Blindagem LGPD)
 # -----------------------------------------------------------------------------
 def _validar_ast_sql_fte_recursivo(
