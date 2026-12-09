@@ -36,6 +36,15 @@ import pandas as pd
 from python_calamine import CalamineWorkbook
 
 from agentes_fte_padrao import AGENTES_FTE_PADRAO
+from config import META_AGENTE_FTE_PADRAO
+from geo import (
+    ORDEM_CATEGORIAS_FTE,
+    construir_rota_cronologica_dia_fte,
+    coordenada_dentro_de_sergipe,
+    gerar_link_google_maps,
+    obter_cor_categoria_fte,
+    obter_rotulo_categoria_fte,
+)
 from banco import (
     ErroSegurancaSQL,
     FUNCOES_SQL_PROIBIDAS,
@@ -4475,4 +4484,427 @@ def consultar_sql_analitico_fte(
         "truncado": truncado,
         "duracao_ms": duracao_ms,
         "linhas": linhas_serializadas,
+    }
+
+
+# -----------------------------------------------------------------------------
+# Consultas Geoespaciais Locais — Mapa & Rota do Dia FTE (Fase 10 — LGPD-Safe)
+# -----------------------------------------------------------------------------
+def _filtrar_regiao_fte_item(regional: str, reg_filtro_set: set[str]) -> bool:
+    if not reg_filtro_set:
+        return True
+    norm = normalizar_nome_fte(regional)
+    return _MAPA_ALIAS_REGIONAL_FTE.get(norm, norm) in reg_filtro_set or norm in reg_filtro_set
+
+
+def obter_opcoes_filtros_mapa_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+) -> dict[str, Any]:
+    """Retorna opções de filtros e cobertura GPS para `🗺️ Mapa & Rota do Dia` FTE (100% LGPD-safe)."""
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    vazio = {
+        "datas": [],
+        "datas_disponiveis": [],
+        "data_min": None,
+        "data_max": None,
+        "nomes_arquivos": [],
+        "regionais": [],
+        "equipes": [],
+        "equipes_por_regional": {},
+        "agentes": [],
+        "municipios": [],
+        "bairros": [],
+        "classificacoes": list(CLASSIFICACOES_FTE),
+        "cobertura_gps_geral": {"total": 0, "com_gps": 0, "pct": 0.0},
+    }
+    if not banco_fte_existe_e_valido(destino):
+        return vazio
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        datas_disp = _obter_datas_disponiveis_con(con)
+        di = _normalizar_data_filtro_fte(data_inicio, datas_disp) if data_inicio else None
+        df_ = _normalizar_data_filtro_fte(data_fim, datas_disp) if data_fim else None
+
+        conds: list[str] = []
+        params: list[Any] = []
+        if di:
+            conds.append("v._data_iso >= ?")
+            params.append(di)
+        if df_:
+            conds.append("v._data_iso <= ?")
+            params.append(df_)
+        where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+        and_prefix = "AND" if where_sql else "WHERE"
+
+        cov_row = con.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE COALESCE(v._possui_gps, FALSE) = TRUE AND v._lat_norm IS NOT NULL AND v._lon_norm IS NOT NULL) AS com_gps
+            FROM {TABELA_VISITAS_FTE} AS v
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+        tot_geral = int(cov_row[0] or 0) if cov_row else 0
+        gps_geral = int(cov_row[1] or 0) if cov_row else 0
+        pct_geral = round((gps_geral / tot_geral) * 100.0, 1) if tot_geral > 0 else 0.0
+
+        datas_rows = con.execute(
+            f"""
+            SELECT
+                v._data_iso,
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE COALESCE(v._possui_gps, FALSE) = TRUE AND v._lat_norm IS NOT NULL AND v._lon_norm IS NOT NULL) AS com_coord,
+                COUNT(DISTINCT COALESCE(a_dir.nome_oficial, a_al.nome_oficial, v.agente)) AS agentes
+            FROM {TABELA_VISITAS_FTE} AS v
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_dir ON v._agente_norm = a_dir.nome_oficial_norm
+            LEFT JOIN {TABELA_ALIASES_FTE} AS al ON v._agente_norm = al.alias_norm
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_al ON al.nome_oficial_norm = a_al.nome_oficial_norm
+            {where_sql}
+            {and_prefix} v._data_iso IS NOT NULL AND v._data_iso <> ''
+            GROUP BY 1
+            ORDER BY 1 DESC
+            """,
+            params,
+        ).fetchall()
+
+        arquivos_rows = con.execute(
+            f"SELECT DISTINCT nome_arquivo FROM {TABELA_ARQUIVOS_FTE} ORDER BY nome_arquivo ASC"
+        ).fetchall()
+
+        ag_rows = con.execute(
+            f"""
+            SELECT DISTINCT
+                COALESCE(a_dir.regional, a_al.regional, 'SEM CADASTRO') AS regional,
+                COALESCE(a_dir.equipe, a_al.equipe, 'SEM CADASTRO') AS equipe,
+                COALESCE(a_dir.nome_oficial, a_al.nome_oficial, v.agente) AS agente_oficial
+            FROM {TABELA_VISITAS_FTE} AS v
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_dir ON v._agente_norm = a_dir.nome_oficial_norm
+            LEFT JOIN {TABELA_ALIASES_FTE} AS al ON v._agente_norm = al.alias_norm
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_al ON al.nome_oficial_norm = a_al.nome_oficial_norm
+            {where_sql}
+            ORDER BY 1, 2, 3
+            """,
+            params,
+        ).fetchall()
+
+        mun_rows = con.execute(
+            f"""
+            SELECT DISTINCT TRIM(v.municipio) AS mun
+            FROM {TABELA_VISITAS_FTE} AS v
+            {where_sql}
+            {and_prefix} v.municipio IS NOT NULL AND TRIM(v.municipio) <> ''
+            ORDER BY 1
+            """,
+            params,
+        ).fetchall()
+
+        bairro_rows = con.execute(
+            f"""
+            SELECT DISTINCT TRIM(v.bairro) AS bairro
+            FROM {TABELA_VISITAS_FTE} AS v
+            {where_sql}
+            {and_prefix} v.bairro IS NOT NULL AND TRIM(v.bairro) <> ''
+            ORDER BY 1
+            """,
+            params,
+        ).fetchall()
+
+    datas_fmt = [
+        {
+            "data_iso": str(r[0]),
+            "rotulo": _formatar_data_br_iso(str(r[0])),
+            "total": int(r[1] or 0),
+            "com_coord": int(r[2] or 0),
+            "agentes": int(r[3] or 0),
+        }
+        for r in datas_rows
+    ]
+
+    reg_set: set[str] = set()
+    eq_set: set[str] = set()
+    eq_por_reg: dict[str, set[str]] = {}
+    agentes_set: set[str] = set()
+    for reg, eq, ag in ag_rows:
+        r_s = str(reg or "").strip() or "SEM CADASTRO"
+        e_s = str(eq or "").strip() or "SEM CADASTRO"
+        a_s = str(ag or "").strip()
+        reg_set.add(r_s)
+        eq_set.add(e_s)
+        eq_por_reg.setdefault(r_s, set()).add(e_s)
+        if a_s:
+            agentes_set.add(a_s)
+
+    regionais_ord = _ordenar_regionais_fte(list(reg_set))
+    eq_por_reg_ord = {reg: sorted(eq_por_reg.get(reg, set())) for reg in regionais_ord}
+
+    return {
+        "datas": datas_fmt,
+        "datas_disponiveis": datas_disp,
+        "data_min": datas_disp[0] if datas_disp else None,
+        "data_max": datas_disp[-1] if datas_disp else None,
+        "nomes_arquivos": [str(r[0]) for r in arquivos_rows if r[0]],
+        "regionais": regionais_ord,
+        "equipes": sorted(eq_set),
+        "equipes_por_regional": eq_por_reg_ord,
+        "agentes": sorted(agentes_set, key=lambda s: normalizar_nome_fte(s)),
+        "municipios": sorted({str(r[0]).strip() for r in mun_rows if r[0]}, key=lambda s: normalizar_nome_fte(s)),
+        "bairros": sorted({str(r[0]).strip() for r in bairro_rows if r[0]}, key=lambda s: normalizar_nome_fte(s)),
+        "classificacoes": list(CLASSIFICACOES_FTE),
+        "cobertura_gps_geral": {
+            "total": tot_geral,
+            "com_gps": gps_geral,
+            "pct": pct_geral,
+        },
+    }
+
+
+def consultar_pontos_mapa_fte(
+    caminho_banco: Path | str | None = None,
+    *,
+    data_inicio: str | None = None,
+    data_fim: str | None = None,
+    data_unica: date | datetime | str | None = None,
+    arquivos: Sequence[str] | None = None,
+    regionais: Sequence[str] | None = None,
+    equipes: Sequence[str] | None = None,
+    agentes: Sequence[str] | None = None,
+    municipios: Sequence[str] | None = None,
+    bairros: Sequence[str] | None = None,
+    classificacoes: Sequence[str] | None = None,
+    apenas_sergipe: bool = True,
+) -> dict[str, Any]:
+    """Consulta geoespacial estritamente local para `🗺️ Mapa & Rota do Dia` FTE (100% LGPD-safe).
+
+    Nunca lê ou retorna CPF/CNPJ, nome/contatos de moradores, endereços, hidrômetros,
+    `ligacao` ou observações livres. Quando o recorte possui 1 agente em 1 dia, gera
+    automaticamente a `rota_dia` cronológica (`1 -> 2 -> 3...`) via `DATAHORAFIM` (`HH:MM:SS`).
+    """
+    destino = _resolver_caminho_banco_fte(caminho_banco)
+    retorno_vazio = {
+        "encontrado": False,
+        "pontos": [],
+        "resumo": {
+            "total_registros_recorte": 0,
+            "total_com_gps_valido": 0,
+            "total_sem_gps": 0,
+            "total_fora_sergipe": 0,
+            "total_pontos_exibidos": 0,
+            "cobertura_gps_pct": 0.0,
+            "contagem_categorias": {c: 0 for c in ORDEM_CATEGORIAS_FTE},
+            "taxa_conversao_pct": 0.0,
+            "agentes_distintos": 0,
+            "datas_distintas": 0,
+        },
+        "rota_dia": None,
+        "agentes_no_recorte": [],
+        "datas_no_recorte": [],
+    }
+    if not banco_fte_existe_e_valido(destino):
+        return retorno_vazio
+
+    with abrir_conexao_fte(destino, read_only=True) as con:
+        datas_disp = _obter_datas_disponiveis_con(con)
+        data_unica_iso = _normalizar_data_filtro_fte(data_unica, datas_disp) if data_unica else None
+        di = _normalizar_data_filtro_fte(data_inicio, datas_disp) if data_inicio else None
+        df_ = _normalizar_data_filtro_fte(data_fim, datas_disp) if data_fim else None
+        if di and df_ and di > df_:
+            raise ValueError(f"Período inválido: data inicial ({di}) é posterior à data final ({df_}).")
+
+        conds: list[str] = ["1 = 1"]
+        params: list[Any] = []
+        if data_unica_iso:
+            conds.append("v._data_iso = ?")
+            params.append(data_unica_iso)
+        else:
+            if di:
+                conds.append("v._data_iso >= ?")
+                params.append(di)
+            if df_:
+                conds.append("v._data_iso <= ?")
+                params.append(df_)
+
+        arqs_limpos = [str(a).strip() for a in (arquivos or ()) if str(a or "").strip()]
+        if arqs_limpos:
+            ph = ", ".join(["?"] * len(arqs_limpos))
+            conds.append(f"(ac.nome_arquivo IN ({ph}) OR v.id_arquivo IN ({ph}))")
+            params.extend(arqs_limpos)
+            params.extend(arqs_limpos)
+
+        muns_norm = [normalizar_nome_fte(m) for m in (municipios or ()) if normalizar_nome_fte(m)]
+        if muns_norm:
+            ph = ", ".join(["?"] * len(muns_norm))
+            conds.append(f"UPPER(strip_accents(COALESCE(v.municipio, ''))) IN ({ph})")
+            params.extend(muns_norm)
+
+        bairros_norm = [normalizar_nome_fte(b) for b in (bairros or ()) if normalizar_nome_fte(b)]
+        if bairros_norm:
+            ph = ", ".join(["?"] * len(bairros_norm))
+            conds.append(f"UPPER(strip_accents(COALESCE(v.bairro, ''))) IN ({ph})")
+            params.extend(bairros_norm)
+
+        # ATENÇÃO LGPD: projeção estritamente operacional (zero PII de moradores)
+        sql = f"""
+            SELECT
+                v.id_registro,
+                v.nr_visita,
+                v._data_iso,
+                v.data_hora_fim,
+                v._hora_str,
+                v._segundos_dia,
+                v._ts_ordem,
+                COALESCE(a_dir.nome_oficial, a_al.nome_oficial, v.agente) AS agente_oficial,
+                COALESCE(a_dir.equipe, a_al.equipe, 'SEM CADASTRO') AS equipe,
+                COALESCE(a_dir.regional, a_al.regional, 'SEM CADASTRO') AS regional,
+                (a_dir.nome_oficial_norm IS NOT NULL OR a_al.nome_oficial_norm IS NOT NULL) AS agente_cadastrado,
+                v.classificacao,
+                v.tipo_apontamento_detalhado,
+                v.fase,
+                v.sit_imovel,
+                v.municipio,
+                v.bairro,
+                ac.nome_arquivo,
+                v._possui_gps,
+                v._lat_norm,
+                v._lon_norm
+            FROM {TABELA_VISITAS_FTE} AS v
+            LEFT JOIN {TABELA_ARQUIVOS_FTE} AS ac ON v.id_arquivo = ac.id_arquivo
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_dir ON v._agente_norm = a_dir.nome_oficial_norm
+            LEFT JOIN {TABELA_ALIASES_FTE} AS al ON v._agente_norm = al.alias_norm
+            LEFT JOIN {TABELA_AGENTES_FTE} AS a_al ON al.nome_oficial_norm = a_al.nome_oficial_norm
+            WHERE {' AND '.join(conds)}
+            ORDER BY v._ts_ordem ASC, v.nr_visita ASC, v.id_registro ASC
+        """
+        rows = con.execute(sql, params).fetchall()
+
+    reg_filtro_set = _normalizar_filtro_regionais_fte(regionais)
+    eq_filtro_set = {normalizar_nome_fte(e) for e in (equipes or ()) if normalizar_nome_fte(e)}
+    ag_filtro_set = {normalizar_nome_fte(a) for a in (agentes or ()) if normalizar_nome_fte(a)}
+    cls_filtro_set: set[str] = set()
+    for c in (classificacoes or ()):
+        c_norm = _normalizar_classificacao_fte(c)
+        if c_norm:
+            cls_filtro_set.add(c_norm)
+
+    total_recorte = 0
+    total_sem_gps = 0
+    total_fora_sergipe = 0
+    total_gps_valido = 0
+    contagem_categorias: dict[str, int] = {c: 0 for c in ORDEM_CATEGORIAS_FTE}
+    pontos_filtrados: list[dict[str, Any]] = []
+    agentes_set: set[str] = set()
+    datas_set: set[str] = set()
+
+    for r in rows:
+        agente_nome = str(r[7] or "").strip()
+        equipe_nome = str(r[8] or "SEM CADASTRO").strip()
+        regional_nome = str(r[9] or "SEM CADASTRO").strip()
+
+        if not _filtrar_regiao_fte_item(regional_nome, reg_filtro_set):
+            continue
+        if eq_filtro_set and normalizar_nome_fte(equipe_nome) not in eq_filtro_set:
+            continue
+        if ag_filtro_set and normalizar_nome_fte(agente_nome) not in ag_filtro_set:
+            continue
+
+        total_recorte += 1
+        possui_gps = bool(r[18])
+        lat_raw = r[19]
+        lon_raw = r[20]
+        if not possui_gps or lat_raw is None or lon_raw is None:
+            total_sem_gps += 1
+            continue
+
+        lat = round(float(lat_raw), 6)
+        lon = round(float(lon_raw), 6)
+        if apenas_sergipe and not coordenada_dentro_de_sergipe(lat, lon):
+            total_fora_sergipe += 1
+            continue
+
+        total_gps_valido += 1
+        cls = str(r[11] or "OUTROS").strip().upper()
+        if cls not in contagem_categorias:
+            cls = "OUTROS"
+        contagem_categorias[cls] += 1
+
+        if cls_filtro_set and cls not in cls_filtro_set:
+            continue
+
+        data_iso = str(r[2] or "").strip()
+        data_br = _formatar_data_br_iso(data_iso) if data_iso else ""
+        if agente_nome:
+            agentes_set.add(agente_nome)
+        if data_iso:
+            datas_set.add(data_iso)
+
+        idx_seq = len(pontos_filtrados)
+        pontos_filtrados.append(
+            {
+                "idx": idx_seq,
+                "id_registro": str(r[0] or f"fte_{idx_seq}"),
+                "nr_visita": str(r[1] or "").strip(),
+                "data_iso": data_iso,
+                "data": data_br,
+                "data_hora_fim": str(r[3] or "").strip(),
+                "hora_str": str(r[4] or "").strip(),
+                "segundos_dia": int(r[5]) if r[5] is not None else None,
+                "ts_ordem": str(r[6] or "").strip(),
+                "agente": agente_nome,
+                "equipe": equipe_nome,
+                "regional": regional_nome,
+                "agente_cadastrado": bool(r[10]),
+                "classificacao": cls,
+                "categoria": cls,
+                "categoria_rotulo": obter_rotulo_categoria_fte(cls),
+                "cor": obter_cor_categoria_fte(cls),
+                "tipo_apontamento": str(r[12] or "").strip(),
+                "fase": str(r[13] or "").strip(),
+                "sit_imovel": str(r[14] or "").strip(),
+                "municipio": str(r[15] or "").strip(),
+                "bairro": str(r[16] or "").strip(),
+                "nome_arquivo": str(r[17] or "").strip(),
+                "lat": lat,
+                "lon": lon,
+                "google_maps_url": gerar_link_google_maps(lat, lon),
+            }
+        )
+
+    cobertura_pct = round((total_gps_valido / total_recorte) * 100.0, 1) if total_recorte > 0 else 0.0
+    total_exibidos = len(pontos_filtrados)
+    vendas_exibidas = sum(1 for p in pontos_filtrados if p["classificacao"] == "VENDAS")
+    taxa_conv_pct = round((vendas_exibidas / total_exibidos) * 100.0, 1) if total_exibidos > 0 else 0.0
+
+    rota_dia: dict[str, Any] | None = None
+    agente_unico_ativo = len(agentes_set) == 1
+    dia_unico_selecionado = (
+        bool(data_unica_iso)
+        or (bool(di) and bool(df_) and di == df_)
+        or len(datas_set) == 1
+    )
+    if pontos_filtrados and agente_unico_ativo and dia_unico_selecionado:
+        rota_dia = construir_rota_cronologica_dia_fte(pontos_filtrados)
+        pontos_filtrados = rota_dia["pontos"]
+
+    return {
+        "encontrado": True,
+        "pontos": pontos_filtrados,
+        "resumo": {
+            "total_registros_recorte": total_recorte,
+            "total_com_gps_valido": total_gps_valido,
+            "total_sem_gps": total_sem_gps,
+            "total_fora_sergipe": total_fora_sergipe,
+            "total_pontos_exibidos": total_exibidos,
+            "cobertura_gps_pct": cobertura_pct,
+            "contagem_categorias": contagem_categorias,
+            "taxa_conversao_pct": taxa_conv_pct,
+            "agentes_distintos": len(agentes_set),
+            "datas_distintas": len(datas_set),
+        },
+        "rota_dia": rota_dia,
+        "agentes_no_recorte": sorted(agentes_set, key=lambda s: normalizar_nome_fte(s)),
+        "datas_no_recorte": sorted(datas_set, reverse=True),
     }

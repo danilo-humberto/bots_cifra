@@ -369,15 +369,17 @@
       }
 
       // -----------------------------------------------------------------------
-      // Metadados de categorias (mesma ordem de geo.ORDEM_CATEGORIAS)
+      // Metadados de categorias (padrão Corte; sobrescrito quando FTE envia categories)
       // -----------------------------------------------------------------------
-      const CATS = [
+      const DEFAULT_CATS_CORTE = [
         { key: "suspensao_concluida", label: "Suspensão Concluída", color: "#3B82F6" },
         { key: "religacao_concluida", label: "Religação Concluída", color: "#10B981" },
         { key: "nao_concluido", label: "Não Concluído / Improd.", color: "#EF4444" },
         { key: "fora_sla", label: "Fora do SLA", color: "#F59E0B" },
         { key: "outros_concluidos", label: "Outros Concluídos", color: "#8B5CF6" }
       ];
+      let activeCats = DEFAULT_CATS_CORTE;
+      let currentPopupMode = "corte";
 
       const SLA_LABELS = {
         "1": "Dentro do SLA",
@@ -590,11 +592,88 @@
         activeTileKey = layerKey;
       }
 
+      function formatIntervalSec(seg) {
+        if (seg === null || seg === undefined || Number.isNaN(Number(seg))) return "";
+        const val = Math.round(Number(seg));
+        const abs = Math.abs(val);
+        const sinal = val < 0 ? "-" : "";
+        if (abs < 60) return `${sinal}${abs}s`;
+        if (abs < 3600) {
+          const m = Math.floor(abs / 60);
+          const s = abs % 60;
+          return s > 0 ? `${sinal}${m}m ${String(s).padStart(2, "0")}s` : `${sinal}${m}m`;
+        }
+        const h = Math.floor(abs / 3600);
+        const m = Math.floor((abs % 3600) / 60);
+        return m > 0 ? `${sinal}${h}h ${String(m).padStart(2, "0")}m` : `${sinal}${h}h`;
+      }
+
+      function buildPopupHtmlFte(p) {
+        // p FTE = [idx, lat, lon, catIdx, ordem, nr_visita, hora_str, agente, equipe, regional, tipo_apontamento, bairro, municipio, fase, sit_imovel, data_br, dist_ant_km, interv_ant_seg]
+        const lat = p[1];
+        const lon = p[2];
+        const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
+        const ordem = p[4];
+        const nrVisita = p[5] || "—";
+        const horaStr = p[6] || "";
+        const agente = p[7] || "Não informado";
+        const equipe = p[8] || "";
+        const regional = p[9] || "";
+        const apontamento = p[10] || cat.label;
+        const bairro = p[11] || "";
+        const municipio = p[12] || "";
+        const fase = p[13] || "";
+        const sitImovel = p[14] || "";
+        const dataBr = p[15] || "";
+        const distAnt = p[16];
+        const intervSeg = p[17];
+
+        const mapsUrl = `https://www.google.com/maps?q=${Number(lat).toFixed(6)},${Number(lon).toFixed(6)}`;
+        const titulo = ordem ? `#${ordem} • Visita ${nrVisita}` : `Visita ${nrVisita}`;
+        const localStr = [bairro, municipio].filter(Boolean).join(" — ") || "Local não informado";
+        const equipeRegStr = [equipe, regional].filter(Boolean).join(" • ");
+
+        let extraFaseSit = "";
+        if (fase || sitImovel) {
+          const partes = [];
+          if (fase) partes.push(`<b>Fase:</b> ${escapeHtml(fase)}`);
+          if (sitImovel) partes.push(`<b>Imóvel:</b> ${escapeHtml(sitImovel)}`);
+          extraFaseSit = `<div class="popup-row">${partes.join(" • ")}</div>`;
+        }
+
+        let extraRota = "";
+        if (ordem && distAnt !== null && distAnt !== undefined && Number(ordem) > 1) {
+          const intervFmt = formatIntervalSec(intervSeg);
+          const intervTxt = intervFmt ? ` • ${intervFmt}` : "";
+          extraRota = `<div class="popup-row"><b>Desloc. anterior:</b> ${Number(distAnt).toFixed(2).replace(".", ",")} km (linha reta)${intervTxt}</div>`;
+        }
+
+        return `
+          <div class="popup-box">
+            <div class="popup-head">
+              <span class="popup-os">${escapeHtml(titulo)}</span>
+              <span class="popup-tag" style="background:${cat.color};">${escapeHtml(cat.label)}</span>
+            </div>
+            <div class="popup-row"><b>Agente:</b> ${escapeHtml(agente)}${equipeRegStr ? " (" + escapeHtml(equipeRegStr) + ")" : ""}</div>
+            <div class="popup-row"><b>Apontamento:</b> ${escapeHtml(apontamento)}</div>
+            <div class="popup-row"><b>Data / Horário:</b> ${escapeHtml(dataBr)}${horaStr ? " • " + escapeHtml(horaStr) : ""}</div>
+            <div class="popup-row"><b>Local:</b> ${escapeHtml(localStr)}</div>
+            ${extraFaseSit}
+            ${extraRota}
+            <div class="popup-row" style="font-size:11px;color:#94a3b8;">GPS: ${Number(lat).toFixed(5)}, ${Number(lon).toFixed(5)}</div>
+            <a class="popup-maps-btn" href="${mapsUrl}" target="_blank" rel="noopener noreferrer">🗺️ Abrir no Google Maps</a>
+          </div>
+        `;
+      }
+
       function buildPopupHtml(p) {
+        if (currentPopupMode === "fte") {
+          return buildPopupHtmlFte(p);
+        }
         // p = [idx, lat, lon, catIdx, ordem, os, hora, equipe, ativ, status, slaCode, bairro, cidade, motivo, veic, data, distAnt]
         const lat = p[1];
         const lon = p[2];
-        const cat = CATS[p[3]] || CATS[4];
+        const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
         const ordem = p[4];
         const osNum = p[5] || "—";
         const hora = p[6] || "";
@@ -664,19 +743,19 @@
       }
 
       function updateLegend(points) {
-        const counts = [0, 0, 0, 0, 0];
+        const counts = new Array(activeCats.length).fill(0);
         for (let i = 0; i < points.length; i++) {
           const c = points[i][3];
           if (c >= 0 && c < counts.length) counts[c]++;
         }
         let html = `<div class="legend-title">Legenda (${points.length.toLocaleString("pt-BR")} pts)</div>`;
-        for (let i = 0; i < CATS.length; i++) {
-          if (counts[i] === 0 && i === 4) continue;
+        for (let i = 0; i < activeCats.length; i++) {
+          if (currentPopupMode !== "fte" && counts[i] === 0 && i === 4) continue;
           html += `
             <div class="legend-item">
               <span class="legend-left">
-                <span class="legend-dot" style="background:${CATS[i].color};"></span>
-                <span>${CATS[i].label}</span>
+                <span class="legend-dot" style="background:${activeCats[i].color};"></span>
+                <span>${escapeHtml(activeCats[i].label)}</span>
               </span>
               <span class="legend-count">${counts[i].toLocaleString("pt-BR")}</span>
             </div>
@@ -736,7 +815,7 @@
           const total = pts.length;
           for (let i = 0; i < total; i++) {
             const p = pts[i];
-            const cat = CATS[p[3]] || CATS[4];
+            const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
             const num = p[4] || (i + 1);
             const cls = i === 0 ? "route-pin start" : (i === total - 1 && total > 1 ? "route-pin end" : "route-pin");
             const size = (i === 0 || (i === total - 1 && total > 1)) ? 28 : 24;
@@ -775,7 +854,7 @@
           const markers = new Array(pts.length);
           for (let i = 0; i < pts.length; i++) {
             const p = pts[i];
-            const cat = CATS[p[3]] || CATS[4];
+            const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
             const m = L.circleMarker([p[1], p[2]], {
               radius: 9,
               fillColor: cat.color,
@@ -800,7 +879,7 @@
           }
           for (let i = 0; i < limite; i++) {
             const p = pts[i];
-            const cat = CATS[p[3]] || CATS[4];
+            const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
             const m = L.marker([p[1], p[2]], { icon: getPinIcon(cat.color) });
             m.on("click", function () {
               m.bindPopup(buildPopupHtml(p), { maxWidth: 300 }).openPopup();
@@ -818,7 +897,7 @@
 
           for (let i = 0; i < pts.length; i++) {
             const p = pts[i];
-            const cat = CATS[p[3]] || CATS[4];
+            const cat = activeCats[p[3]] || activeCats[activeCats.length - 1];
             const cm = L.circleMarker([p[1], p[2]], {
               renderer: canvasRenderer,
               radius: styleInit.radius,
@@ -1090,11 +1169,20 @@
 
         const incomingHash = String(args.data_hash || "");
         const incomingMode = String(args.render_mode || "canvas");
+        const incomingPopupMode = args.popup_mode === "fte" ? "fte" : "corte";
+        const incomingCats = Array.isArray(args.categories) && args.categories.length > 0
+          ? args.categories
+          : DEFAULT_CATS_CORTE;
 
-        if (incomingHash !== lastDataHash) {
-          // Novo recorte de dados -> re-renderiza tudo e enquadra no mapa
+        const catsChanged = JSON.stringify(incomingCats) !== JSON.stringify(activeCats);
+        const popupModeChanged = incomingPopupMode !== currentPopupMode;
+
+        if (incomingHash !== lastDataHash || catsChanged || popupModeChanged) {
+          // Novo recorte de dados (ou mudança de contrato) -> re-renderiza tudo e enquadra no mapa
           lastDataHash = incomingHash;
           lastRenderMode = incomingMode;
+          activeCats = incomingCats;
+          currentPopupMode = incomingPopupMode;
           currentPoints = args.points_compact || [];
           currentRouteActive = Boolean(args.route_active);
           currentRouteCoords = args.route_coords || [];

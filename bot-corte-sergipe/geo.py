@@ -737,3 +737,436 @@ def gerar_pdf_mobile_laco(
         pdf.set_y(y0 + altura_bloco + 1.8)
 
     return bytes(pdf.output())
+
+
+# =============================================================================
+# 6. Extensões Geoespaciais & Exportadores LGPD-Safe — Contrato FTE & Recadastro (Fase 10)
+# =============================================================================
+ORDEM_CATEGORIAS_FTE: tuple[str, ...] = ("VENDAS", "AUSENTE", "RECUSA", "FRAUDE", "OUTROS")
+
+METADADOS_CATEGORIAS_FTE: dict[str, dict[str, Any]] = {
+    "VENDAS": {
+        "rotulo": "Vendas (Se Liga - Recadastro)",
+        "rotulo_curto": "Vendas",
+        "cor": "#22c55e",
+        "cor_rgb": (34, 197, 94),
+    },
+    "AUSENTE": {
+        "rotulo": "Ausente",
+        "rotulo_curto": "Ausente",
+        "cor": "#f97316",
+        "cor_rgb": (249, 115, 22),
+    },
+    "RECUSA": {
+        "rotulo": "Recusa",
+        "rotulo_curto": "Recusa",
+        "cor": "#ef4444",
+        "cor_rgb": (239, 68, 68),
+    },
+    "FRAUDE": {
+        "rotulo": "Fraude",
+        "rotulo_curto": "Fraude",
+        "cor": "#a855f7",
+        "cor_rgb": (168, 85, 247),
+    },
+    "OUTROS": {
+        "rotulo": "Outros",
+        "rotulo_curto": "Outros",
+        "cor": "#3b82f6",
+        "cor_rgb": (59, 130, 246),
+    },
+}
+
+COLUNAS_EXPORTACAO_LACO_FTE: tuple[tuple[str, str], ...] = (
+    ("nr_visita", "Nr. Visita"),
+    ("data", "Data"),
+    ("hora_str", "Horário (HH:MM:SS)"),
+    ("agente", "Agente"),
+    ("equipe", "Equipe"),
+    ("regional", "Regional"),
+    ("municipio", "Município"),
+    ("bairro", "Bairro"),
+    ("classificacao_rotulo", "Classificação"),
+    ("tipo_apontamento", "Tipo de Apontamento"),
+    ("fase", "Fase"),
+    ("sit_imovel", "Situação do Imóvel"),
+    ("lat", "Latitude"),
+    ("lon", "Longitude"),
+    ("google_maps_url", "Link Google Maps"),
+)
+
+_REGEX_HORA_SEGUNDOS_FTE = re.compile(r"(?:^|\s|T)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?:\.\d+)?(?:\s|$)")
+_PDF_FTE_COR_PRIMARIA = (6, 78, 59)
+_PDF_FTE_COR_ACENTO = (16, 185, 129)
+
+
+def obter_cor_categoria_fte(classificacao: str) -> str:
+    chave = str(classificacao or "").strip().upper()
+    meta = METADADOS_CATEGORIAS_FTE.get(chave, METADADOS_CATEGORIAS_FTE["OUTROS"])
+    return str(meta["cor"])
+
+
+def obter_rotulo_categoria_fte(classificacao: str) -> str:
+    chave = str(classificacao or "").strip().upper()
+    meta = METADADOS_CATEGORIAS_FTE.get(chave, METADADOS_CATEGORIAS_FTE["OUTROS"])
+    return str(meta["rotulo"])
+
+
+def extrair_segundos_datahorafim(valor: str | None) -> tuple[int | None, str]:
+    """Extrai `(segundos_dia, 'HH:MM:SS')` a partir de `DATAHORAFIM` ou `hora_str`."""
+    if valor is None:
+        return (None, "")
+    s = str(valor).strip()
+    if not s:
+        return (None, "")
+    m = _REGEX_HORA_SEGUNDOS_FTE.search(s)
+    if not m:
+        return (None, "")
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    ss = int(m.group(3)) if m.group(3) is not None else 0
+    segundos = hh * 3600 + mm * 60 + ss
+    return (segundos, f"{hh:02d}:{mm:02d}:{ss:02d}")
+
+
+def formatar_intervalo_segundos(segundos: int | None) -> str:
+    """Formata um intervalo em segundos de forma compacta (`45s`, `3m 12s`, `1h 05m`)."""
+    if segundos is None:
+        return "—"
+    neg = segundos < 0
+    total = abs(int(segundos))
+    if total < 60:
+        txt = f"{total}s"
+    elif total < 3600:
+        mins = total // 60
+        segs = total % 60
+        txt = f"{mins}m {segs:02d}s" if segs else f"{mins}m"
+    else:
+        horas = total // 3600
+        mins = (total % 3600) // 60
+        txt = f"{horas}h {mins:02d}m" if mins else f"{horas}h"
+    return f"-{txt}" if neg else txt
+
+
+def construir_rota_cronologica_dia_fte(pontos: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Ordena visitas de 1 agente em 1 dia pelo carimbo exato `HH:MM:SS` de `DATAHORAFIM`."""
+    enriquecidos: list[tuple[tuple[int, int, str, str, int], dict[str, Any]]] = []
+    for pos, pt in enumerate(pontos):
+        seg_raw = pt.get("segundos_dia")
+        hora_raw = str(pt.get("hora_str") or "").strip()
+        if seg_raw is not None and not isinstance(seg_raw, bool):
+            try:
+                seg_val: int | None = int(seg_raw)
+            except (TypeError, ValueError):
+                seg_val = None
+            if seg_val is not None and not hora_raw:
+                h_i = (seg_val // 3600) % 24
+                m_i = (seg_val % 3600) // 60
+                s_i = seg_val % 60
+                hora_raw = f"{h_i:02d}:{m_i:02d}:{s_i:02d}"
+        else:
+            seg_val, hora_parsed = extrair_segundos_datahorafim(hora_raw or pt.get("data_hora_fim"))
+            if not hora_raw:
+                hora_raw = hora_parsed
+
+        tem_hora = seg_val is not None
+        ts_ord = str(pt.get("ts_ordem") or "")
+        nr_vis = str(pt.get("nr_visita") or "")
+        chave_ord = (
+            0 if tem_hora else 1,
+            seg_val if seg_val is not None else 999999,
+            ts_ord,
+            nr_vis,
+            int(pt.get("idx") if pt.get("idx") is not None else pos),
+        )
+        copia = dict(pt)
+        copia["segundos_dia"] = seg_val
+        copia["hora_str"] = hora_raw
+        copia["tem_horario"] = tem_hora
+        enriquecidos.append((chave_ord, copia))
+
+    enriquecidos.sort(key=lambda item: item[0])
+
+    pontos_ordenados: list[dict[str, Any]] = []
+    coords_linha: list[list[float]] = []
+    distancia_acumulada = 0.0
+    prev: dict[str, Any] | None = None
+
+    for seq, (_, item) in enumerate(enriquecidos, start=1):
+        item["ordem_rota"] = seq
+        if prev is not None:
+            dist_km = distancia_haversine_km(
+                prev["lat"],
+                prev["lon"],
+                item["lat"],
+                item["lon"],
+            )
+            distancia_acumulada = round(distancia_acumulada + dist_km, 3)
+            item["distancia_anterior_km"] = dist_km
+            item["distancia_acumulada_km"] = distancia_acumulada
+
+            if prev["segundos_dia"] is not None and item["segundos_dia"] is not None:
+                interv_seg = int(item["segundos_dia"]) - int(prev["segundos_dia"])
+                item["intervalo_anterior_seg"] = interv_seg
+                item["intervalo_anterior_min"] = round(interv_seg / 60.0, 2)
+            else:
+                item["intervalo_anterior_seg"] = None
+                item["intervalo_anterior_min"] = None
+        else:
+            item["distancia_anterior_km"] = 0.0
+            item["distancia_acumulada_km"] = 0.0
+            item["intervalo_anterior_seg"] = None
+            item["intervalo_anterior_min"] = None
+
+        pontos_ordenados.append(item)
+        coords_linha.append([float(item["lat"]), float(item["lon"])])
+        prev = item
+
+    com_horario = [p for p in pontos_ordenados if p["tem_horario"]]
+    hora_inicio = com_horario[0]["hora_str"] if com_horario else ""
+    hora_fim = com_horario[-1]["hora_str"] if com_horario else ""
+
+    contagem_categorias = {cat: 0 for cat in ORDEM_CATEGORIAS_FTE}
+    for p in pontos_ordenados:
+        cls = str(p.get("classificacao") or "OUTROS").strip().upper()
+        if cls not in contagem_categorias:
+            cls = "OUTROS"
+        contagem_categorias[cls] += 1
+
+    total_paradas = len(pontos_ordenados)
+    vendas = contagem_categorias["VENDAS"]
+    taxa_conversao_pct = round((vendas / total_paradas) * 100.0, 1) if total_paradas > 0 else 0.0
+
+    return {
+        "ativa": total_paradas > 0,
+        "total_paradas": total_paradas,
+        "paradas_com_horario": len(com_horario),
+        "paradas_sem_horario": total_paradas - len(com_horario),
+        "distancia_total_km": round(distancia_acumulada, 2),
+        "hora_inicio": hora_inicio,
+        "hora_fim": hora_fim,
+        "contagem_categorias": contagem_categorias,
+        "taxa_conversao_pct": taxa_conversao_pct,
+        "coordenadas_linha": coords_linha,
+        "pontos": pontos_ordenados,
+    }
+
+
+def sanitizar_ponto_fte_para_exportacao(pt: dict[str, Any]) -> dict[str, Any]:
+    """Projeta apenas campos operacionais FTE permitidos (LGPD-safe) + link Google Maps."""
+    lat = round(float(pt["lat"]), 6)
+    lon = round(float(pt["lon"]), 6)
+    cls = str(pt.get("classificacao") or "OUTROS").strip().upper()
+    if cls not in METADADOS_CATEGORIAS_FTE:
+        cls = "OUTROS"
+    return {
+        "nr_visita": str(pt.get("nr_visita") or "—"),
+        "data": str(pt.get("data") or ""),
+        "hora_str": str(pt.get("hora_str") or ""),
+        "agente": str(pt.get("agente") or ""),
+        "equipe": str(pt.get("equipe") or ""),
+        "regional": str(pt.get("regional") or ""),
+        "municipio": str(pt.get("municipio") or ""),
+        "bairro": str(pt.get("bairro") or ""),
+        "classificacao": cls,
+        "classificacao_rotulo": obter_rotulo_categoria_fte(cls),
+        "tipo_apontamento": str(pt.get("tipo_apontamento") or ""),
+        "fase": str(pt.get("fase") or ""),
+        "sit_imovel": str(pt.get("sit_imovel") or ""),
+        "lat": lat,
+        "lon": lon,
+        "google_maps_url": str(pt.get("google_maps_url") or gerar_link_google_maps(lat, lon)),
+        "ordem_rota": pt.get("ordem_rota"),
+    }
+
+
+def gerar_csv_selecao_laco_fte(pontos: Sequence[dict[str, Any]]) -> bytes:
+    """Exporta pontos FTE da Seleção em Laço / Rota em CSV (`;`, UTF-8 BOM, 100% LGPD-safe)."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow([rotulo for _, rotulo in COLUNAS_EXPORTACAO_LACO_FTE])
+
+    for pt in pontos:
+        seguro = sanitizar_ponto_fte_para_exportacao(pt)
+        writer.writerow([seguro.get(chave, "") for chave, _ in COLUNAS_EXPORTACAO_LACO_FTE])
+
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def gerar_pdf_mobile_laco_fte(
+    pontos: Sequence[dict[str, Any]],
+    *,
+    contexto: dict[str, Any] | None = None,
+) -> bytes:
+    """Gera PDF Mobile vertical (`120x215mm`) para Seleção em Laço / Rota FTE com links do Google Maps."""
+    itens = [sanitizar_ponto_fte_para_exportacao(p) for p in pontos]
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+    ctx = contexto or {}
+    periodo_txt = str(ctx.get("periodo") or "Todo o periodo")
+    titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - FTE & RECADASTRO")
+
+    pdf = _PDFMobileLaco(f"Bot FTE & Recadastro (LGPD-Safe) - {agora}")
+    pdf.alias_nb_pages()
+    pdf.add_page()
+
+    largura_util = PDF_MOBILE_LARGURA_MM - 11.0  # 109 mm
+
+    # Cabeçalho verde-esmeralda FTE
+    pdf.set_fill_color(*_PDF_FTE_COR_PRIMARIA)
+    pdf.rect(5.5, 5.5, largura_util, 18.0, style="F")
+    pdf.set_xy(8.0, 7.5)
+    pdf.set_font("Helvetica", "B", 10.2)
+    pdf.set_text_color(*_PDF_COR_BRANCO)
+    pdf.cell(largura_util - 5.0, 5.0, _texto_pdf(titulo_area, 48), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(8.0)
+    pdf.set_font("Helvetica", "", 7.1)
+    pdf.set_text_color(209, 250, 229)
+    subtitulo = f"Periodo: {periodo_txt} | {len(itens)} visita(s) | Gerado {agora}"
+    pdf.cell(largura_util - 5.0, 4.2, _texto_pdf(subtitulo, 68), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(8.0)
+    pdf.set_font("Helvetica", "I", 6.5)
+    pdf.set_text_color(167, 243, 208)
+    pdf.cell(
+        largura_util - 5.0,
+        3.8,
+        _texto_pdf("Toque em 'Abrir no Google Maps' em qualquer visita para navegar em campo."),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+
+    # Contadores KPI da área circulada / rota
+    qtd_total = len(itens)
+    qtd_vendas = sum(1 for i in itens if i["classificacao"] == "VENDAS")
+    qtd_ausente = sum(1 for i in itens if i["classificacao"] == "AUSENTE")
+    qtd_recusa = sum(1 for i in itens if i["classificacao"] == "RECUSA")
+    qtd_fraude = sum(1 for i in itens if i["classificacao"] == "FRAUDE")
+    qtd_outros = sum(1 for i in itens if i["classificacao"] == "OUTROS")
+    conv_pct = round((qtd_vendas / qtd_total) * 100.0, 1) if qtd_total > 0 else 0.0
+    municipios_unicos = sorted({i["municipio"] for i in itens if i["municipio"]})
+
+    y_kpi = 25.5
+    gap = 2.0
+    card_w = (largura_util - gap * 2) / 3.0
+    card_h = 12.0
+    kpis_topo = [
+        ("TOTAL VISITAS", str(qtd_total), _PDF_FTE_COR_ACENTO),
+        ("VENDAS / CONV.", f"{qtd_vendas} ({str(conv_pct).replace('.', ',')}%)", METADADOS_CATEGORIAS_FTE["VENDAS"]["cor_rgb"]),
+        ("AUSENTE / RECUSA", f"{qtd_ausente} / {qtd_recusa}", METADADOS_CATEGORIAS_FTE["AUSENTE"]["cor_rgb"]),
+    ]
+    for idx, (rot, val, cor_faixa) in enumerate(kpis_topo):
+        cx = 5.5 + idx * (card_w + gap)
+        pdf.set_fill_color(*_PDF_COR_CARD)
+        pdf.set_draw_color(*_PDF_COR_BORDA)
+        pdf.rect(cx, y_kpi, card_w, card_h, style="DF")
+        pdf.set_fill_color(*cor_faixa)
+        pdf.rect(cx, y_kpi, 1.5, card_h, style="F")
+        pdf.set_xy(cx + 2.8, y_kpi + 1.3)
+        pdf.set_font("Helvetica", "B", 5.6)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        pdf.cell(card_w - 3.5, 3.2, _texto_pdf(rot))
+        pdf.set_xy(cx + 2.8, y_kpi + 5.2)
+        pdf.set_font("Helvetica", "B", 9.4)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        pdf.cell(card_w - 3.5, 5.5, _texto_pdf(val))
+
+    pdf.set_xy(5.5, y_kpi + card_h + 2.0)
+    pdf.set_font("Helvetica", "", 6.8)
+    pdf.set_text_color(*_PDF_COR_TEXTO)
+    muns_resumo = ", ".join(municipios_unicos[:3])
+    if len(municipios_unicos) > 3:
+        muns_resumo += f" +{len(municipios_unicos) - 3}"
+    if not muns_resumo:
+        muns_resumo = "Nao informado"
+    linha_resumo = (
+        f"Fraude: {qtd_fraude} | Outros: {qtd_outros} | Municipios: {muns_resumo}"
+    )
+    pdf.cell(largura_util, 4.2, _texto_pdf(linha_resumo, 78), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(1.5)
+
+    if not itens:
+        pdf.set_font("Helvetica", "I", 8.0)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        pdf.cell(largura_util, 8.0, _texto_pdf("Nenhum ponto selecionado no laco."), align="C")
+        return bytes(pdf.output())
+
+    altura_bloco = 22.0
+    for idx, item in enumerate(itens, start=1):
+        if pdf.get_y() + altura_bloco > PDF_MOBILE_ALTURA_MM - 12.0:
+            pdf.add_page()
+
+        y0 = pdf.get_y()
+        cor_cat = METADADOS_CATEGORIAS_FTE.get(
+            item["classificacao"], METADADOS_CATEGORIAS_FTE["OUTROS"]
+        )["cor_rgb"]
+
+        pdf.set_fill_color(*_PDF_COR_BRANCO)
+        pdf.set_draw_color(*_PDF_COR_BORDA)
+        pdf.rect(5.5, y0, largura_util, altura_bloco, style="DF")
+
+        pdf.set_fill_color(*cor_cat)
+        pdf.rect(5.5, y0, 2.0, altura_bloco, style="F")
+
+        # Linha 1: #N | Visita + Classificação
+        prefixo = f"#{item['ordem_rota']}" if item.get("ordem_rota") else f"#{idx}"
+        pdf.set_xy(8.5, y0 + 1.4)
+        pdf.set_font("Helvetica", "B", 7.8)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        pdf.cell(56.0, 4.0, _texto_pdf(f"{prefixo} | Visita {item['nr_visita']}", 32))
+
+        pdf.set_font("Helvetica", "B", 6.5)
+        pdf.set_text_color(*cor_cat)
+        pdf.cell(largura_util - 60.0, 4.0, _texto_pdf(item["classificacao_rotulo"], 28), align="R")
+
+        # Linha 2: Apontamento + Data e Horário exato
+        pdf.set_xy(8.5, y0 + 5.6)
+        pdf.set_font("Helvetica", "", 6.8)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        hora_txt = f" {item['hora_str']}" if item["hora_str"] else ""
+        apont_txt = item["tipo_apontamento"] or item["classificacao_rotulo"]
+        linha2 = f"{apont_txt} | {item['data']}{hora_txt}"
+        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha2, 68))
+
+        # Linha 3: Agente (Equipe / Regional) + Bairro / Município
+        pdf.set_xy(8.5, y0 + 9.4)
+        pdf.set_font("Helvetica", "", 6.6)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        local_txt = " - ".join(p for p in (item["bairro"], item["municipio"]) if p) or "Local nao informado"
+        linha3 = f"Ag.: {item['agente'] or 'N/D'} ({item['equipe'] or '-'}) | {local_txt}"
+        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha3, 70))
+
+        # Linha 4: Fase / Situação do Imóvel / Regional
+        pdf.set_xy(8.5, y0 + 13.0)
+        pdf.set_font("Helvetica", "I", 6.4)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        detalhes = []
+        if item["fase"]:
+            detalhes.append(f"Fase: {item['fase']}")
+        if item["sit_imovel"]:
+            detalhes.append(f"Imovel: {item['sit_imovel']}")
+        if item["regional"]:
+            detalhes.append(f"Reg.: {item['regional']}")
+        linha4 = " | ".join(detalhes) if detalhes else "Registro operacional FTE"
+        pdf.cell(largura_util - 4.0, 3.6, _texto_pdf(linha4, 70))
+
+        # Linha 5: Coordenada + Link clicável do Google Maps
+        pdf.set_xy(8.5, y0 + 17.0)
+        pdf.set_font("Helvetica", "", 6.2)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        pdf.cell(52.0, 3.8, _texto_pdf(f"GPS: {item['lat']:.5f}, {item['lon']:.5f}"))
+
+        pdf.set_font("Helvetica", "BU", 6.8)
+        pdf.set_text_color(*_PDF_COR_LINK)
+        pdf.cell(
+            largura_util - 56.0,
+            3.8,
+            _texto_pdf("Abrir no Google Maps ->"),
+            align="R",
+            link=item["google_maps_url"],
+        )
+
+        pdf.set_y(y0 + altura_bloco + 1.8)
+
+    return bytes(pdf.output())
+
