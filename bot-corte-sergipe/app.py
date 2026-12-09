@@ -86,6 +86,7 @@ from auditoria_monitoramento import renderizar_view_auditoria_monitoramento
 from mapa_rota import renderizar_view_mapa_rota
 from painel_config_fte import renderizar_view_painel_fte
 from painel_producao import renderizar_view_producao_metas
+from painel_producao_fte import renderizar_view_producao_metas_fte
 
 load_dotenv()
 
@@ -1366,9 +1367,8 @@ def _navegar_para_view(destino: str) -> None:
 
 
 def _renderizar_view_fte_proxima_fase(view_ativa: str) -> None:
-    """Exibe resumo das capacidades e atalho para Painel & Configurações enquanto Fases 9-10 são implantadas."""
+    """Exibe resumo das capacidades e atalho para Painel & Configurações enquanto a Fase 10 é implantada."""
     mapa_fases = {
-        VIEW_PRODUCAO: ("📊 Produção & Metas — FTE & Recadastro", "Fase 9"),
         VIEW_MAPA: ("🗺️ Mapa & Rota do Dia — FTE & Recadastro", "Fase 10"),
         VIEW_AUDITORIA: ("🛡️ Auditoria & Monitoramento — FTE & Recadastro", "Fase 10"),
     }
@@ -1378,8 +1378,8 @@ def _renderizar_view_fte_proxima_fase(view_ativa: str) -> None:
 
     st.title(titulo)
     st.info(
-        f"A estrutura de dados isolada (**Fase 7**) e o **Chatbot Analítico + Text-to-SQL + Gráficos** (**Fase 8**) "
-        f"do contrato **FTE & Recadastro** já estão operacionais. "
+        f"A estrutura de dados isolada (**Fase 7**), o **Chatbot Analítico + Text-to-SQL + Gráficos** (**Fase 8**) "
+        f"e o painel **Produção & Metas + Relatórios** (**Fase 9**) do contrato **FTE & Recadastro** já estão operacionais. "
         f"Esta visão dedicada será ativada na **{fase_label}**."
     )
 
@@ -1412,16 +1412,29 @@ def main() -> None:
     view_ativa = _renderizar_sidebar(contrato_ativo)
 
     if contrato_ativo == CONTRATO_FTE:
+        banco_fte_str = st.session_state.get("banco_fte_ativo")
+        caminho_fte = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
+
+        def _ao_atualizar_fte(caminho_atualizado: Path) -> None:
+            _recarregar_resumo_banco_fte(caminho_atualizado)
+            _resetar_contexto_ia()
+
+        def _ao_atualizar_config_fte(nova_cfg: dict[str, Any]) -> None:
+            st.session_state["config_fte"] = nova_cfg
+            _resetar_contexto_ia()
+
         if view_ativa == VIEW_CHAT:
             _renderizar_view_chatbot_fte()
+        elif view_ativa == VIEW_PRODUCAO:
+            renderizar_view_producao_metas_fte(
+                caminho_banco=caminho_fte,
+                resumo=st.session_state.get("resumo_banco_fte"),
+                config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
+                on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
+                on_banco_atualizado=_ao_atualizar_fte,
+                on_config_atualizada=_ao_atualizar_config_fte,
+            )
         elif view_ativa == VIEW_PAINEL:
-            banco_fte_str = st.session_state.get("banco_fte_ativo")
-            caminho_fte = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
-
-            def _ao_atualizar_fte(caminho_atualizado: Path) -> None:
-                _recarregar_resumo_banco_fte(caminho_atualizado)
-                _resetar_contexto_ia()
-
             renderizar_view_painel_fte(
                 caminho_banco=caminho_fte,
                 resumo=st.session_state.get("resumo_banco_fte"),
