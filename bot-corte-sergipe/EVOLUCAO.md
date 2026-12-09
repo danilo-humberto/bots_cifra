@@ -14,7 +14,8 @@ O **Bot Corte Sergipe** opera como uma plataforma analítica multi-contrato loca
   - *FTE & Recadastro (`banco_fte.py` + `migrations/fte/001_schema_fte.sql`):* schema isolado com `agentes_fte` (108 agentes, 23 equipes, 3 regionais e 5 aliases oficiais), `agentes_fte_aliases`, `arquivos_carga_fte` e `visitas_fte`, com leitura Multi-CSV (`;` UTF-8/ISO-8859-1) e Excel, coalescência dos 3 blocos de formulário, classificação fiel ao HTML e deduplicação idempotente por `NRVISITA`.
 - **Inteligência Artificial com cálculo determinístico:** o Google Gemini interpreta a pergunta em português e aciona ferramentas Python/SQL locais em **ambos os contratos** — no Corte & Religação e no FTE & Recadastro (`agente.py` com roteamento por contrato, ferramentas determinísticas dedicadas em `banco_fte.py`, Text-to-SQL seguro e gráficos interativos em `graficos_fte.py`, além de avisos amigáveis para métricas ausentes na base) — a IA nunca faz contas "de cabeça".
 - **Privacidade por arquitetura (LGPD):** colunas pessoais de moradores ficam restritas à base local e nunca trafegam para a API da IA nem para exportações LGPD-safe (`vw_fechamento_enriquecido` no Corte e `vw_visitas_fte_enriquecida` / `vw_agentes_fte_fora_lista` no FTE).
-- **Interface limpa em 5 visões (Streamlit):** `Chatbot Analítico` (conversa e gráficos ativos para **Corte & Religação** e **FTE & Recadastro**), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, CSV e PDF Mobile/A4 + cadastro rápido ativo para **Corte & Religação** e **FTE & Recadastro**), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps ativo para **Corte & Religação** e **FTE & Recadastro**), `Auditoria & Monitoramento` (5 detectores automáticos de anomalias em SQL no DuckDB, tabela paginada com Google Maps e Monitoramento Híbrido Ritmo + Tempo Real com *drill-down* direto para a Rota do Dia ativo para **Corte & Religação** e **FTE & Recadastro**) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos, agentes/aliases FTE e IA).
+- **Interface limpa em 5 visões (Streamlit) + Web App Unificado (FastAPI):** `Chatbot Analítico` (conversa e gráficos ativos para **Corte & Religação** e **FTE & Recadastro**), `Produção & Metas` (painel tático com filtros, KPIs clicáveis, tabela hierárquica, WhatsApp, CSV, PDF Mobile/A4, Resumo Executivo em Markdown/PDF e cadastro rápido ativo para **Corte & Religação** e **FTE & Recadastro**), `Mapa & Rota do Dia` (mapa Leaflet local LGPD-safe em Canvas 30k+/Clusters/Pinos, Rota Cronológica `1 → N` e Seleção em Laço com CSV/PDF Mobile + Google Maps ativo para **Corte & Religação** e **FTE & Recadastro**), `Auditoria & Monitoramento` (5 detectores automáticos de anomalias em SQL no DuckDB, tabela paginada com Google Maps e Monitoramento Híbrido Ritmo + Tempo Real com *drill-down* direto para a Rota do Dia ativo para **Corte & Religação** e **FTE & Recadastro**) e `Painel & Configurações` (cargas, exportação, metas, preços, veículos, agentes/aliases FTE, Sincronização Externa e IA).
+- **Resumo Executivo, Sincronização & Escala (`resumo_executivo.py`, `sincronizacao.py`, `api_server.py`, `web/`):** geração de Resumo Executivo de Fechamento em Markdown e PDF A4 para diretoria; sincronização idempotente via SHA-256 (Google Sheets, SQLite/DuckDB/Postgres somente leitura e pasta monitorada); API REST FastAPI + Front-end SPA Dark/Light em `/`.
 
 ---
 
@@ -185,10 +186,16 @@ Hoje o chat responde muito bem às perguntas mapeadas nas 8 ferramentas fixas, m
 
 ---
 
-### Fase 11 — Governança, Novos Canais & Escala de Arquitetura *(Pós-MVP)*
-**Objetivo:** Evoluir de ferramenta de operação local para plataforma corporativa multiusuário caso a adoção pela coordenação e diretoria demande acesso simultâneo via PC e celular.
+### Fase 11 — Resumo Executivo, Sincronização & Escala de Arquitetura *(Concluída)*
+**Objetivo:** Evoluir de ferramenta de operação local para plataforma multiusuário via navegador (PC e celular), mantendo sincronização automática e exportação executiva de fechamento.
 
-- [ ] Exportação de **Resumo Executivo de Fechamento** (relatório pronto em Markdown/PDF com KPIs, metas, faturamento, comparativo entre ciclos e principais ofensores).
-- [ ] Controle de acesso por perfil (**Diretoria / Gestor / Coordenador de Campo**) caso o sistema passe a ser hospedado em servidor interno.
-- [ ] Integração com novos canais de atendimento (ex.: bot no Telegram/WhatsApp) e sincronização automática com fontes externas (Google Sheets / banco corporativo).
-- [ ] **Alavancagem de Arquitetura (quando necessário escalar):** extrair a camada de dados e IA (`banco.py` e `agente.py`) para uma **API REST em FastAPI** mantendo o mesmo motor DuckDB + Gemini, e acoplar um **front-end Web unificado** (no padrão visual Dark/Light do Painel FTE v7 + aba `💬 Chatbot IA`) para suportar dezenas de coordenadores simultâneos sem recarregamento de página.
+- [x] Exportação de **Resumo Executivo de Fechamento** (`resumo_executivo.py`: relatório pronto em Markdown/PDF com KPIs, metas, faturamento/conversão, comparativo entre ciclos/datas e principais ofensores para ambos os contratos).
+- [x] Sincronização automática com fontes externas (`sincronizacao.py`: Google Sheets, banco corporativo somente leitura e pasta monitorada com idempotência SHA-256 e CLI agendável).
+- [x] **Alavancagem de Arquitetura (escala multiusuário):** camada de dados, sincronização e IA exposta via **API REST em FastAPI** (`api_server.py`) mantendo os bancos DuckDB + Gemini, acoplada a um **front-end Web unificado** (`web/` no padrão visual Dark/Light com abas `📊 Produção & Metas`, `💬 Chatbot IA`, `🛡️ Auditoria & Alertas` e `🔄 Sincronização & Base`) sem recarregamento de página.
+
+---
+
+### Fase 12 — Migração Completa para Front-end Web Fiel ao Streamlit + API Completa *(Opção de Melhoria Futura)*
+**Objetivo:** Substituir futuramente a interface Streamlit (`app.py`) por um front-end React + TypeScript + Tailwind visualmente idêntico às 5 visões atuais (incluindo gráficos Altair via `vega-embed` e Mapa Leaflet nativo com Laço), rodando 100% sobre uma API REST FastAPI expandida para suportar dezenas de usuários simultâneos sem recarregamento de página.
+
+- [ ] Plano detalhado em 4 etapas (API modular, esqueleto visual fiel, migração 1:1 das 5 visões e empacotamento unificado) com critérios de aceite objetivos documentados em [`PLANO_MIGRACAO_FRONTEND_API.md`](PLANO_MIGRACAO_FRONTEND_API.md).
