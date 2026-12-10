@@ -30,7 +30,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from auditoria import (
+from dominio.corte.auditoria import (
     ANOMALIA_COORD_REPETIDA,
     ANOMALIA_DESLOCAMENTO_SUSPEITO,
     ANOMALIA_RAJADA_TEMPORAL,
@@ -40,7 +40,7 @@ from auditoria import (
     ORDEM_SEMAFORO,
     paginar_apontamentos,
 )
-from auditoria_fte import (
+from dominio.fte.auditoria import (
     METADADOS_ANOMALIAS_FTE,
     ORDEM_ANOMALIAS_FTE,
     ParametrosAuditoriaFTE,
@@ -54,8 +54,8 @@ from auditoria_fte import (
     gerar_texto_clipboard_monitoramento_fte,
     obter_opcoes_filtros_auditoria_fte,
 )
-from config import META_AGENTE_FTE_PADRAO
-from geo import METADADOS_CATEGORIAS_FTE, ORDEM_CATEGORIAS_FTE
+from core.config import META_AGENTE_FTE_PADRAO
+from core.geo import METADADOS_CATEGORIAS_FTE, ORDEM_CATEGORIAS_FTE
 
 SECAO_MONITORAMENTO = "monitoramento"
 SECAO_ANOMALIAS = "anomalias"

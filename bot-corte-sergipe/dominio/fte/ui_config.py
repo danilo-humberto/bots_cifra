@@ -19,7 +19,7 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from banco_fte import (
+from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
     carregar_arquivos_fte,
     exportar_agentes_fte_json,
@@ -37,7 +37,7 @@ from banco_fte import (
     salvar_agente_fte,
     vincular_alias_agente_fte,
 )
-from config import META_AGENTE_FTE_PADRAO, salvar_config_fte
+from core.config import META_AGENTE_FTE_PADRAO, salvar_config_fte
 
 
 def _fmt_int(valor: int) -> str:

@@ -8,14 +8,14 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from contratos import CONTRATO_CORTE, CONTRATO_FTE
-from resumo_executivo import (
+from core.contratos import CONTRATO_CORTE, CONTRATO_FTE
+from core.resumo_executivo import (
     gerar_resumo_executivo_markdown,
     gerar_resumo_executivo_pdf,
     montar_dados_resumo_executivo_corte,
     montar_dados_resumo_executivo_fte,
 )
-from sincronizacao import (
+from core.sincronizacao import (
     cadastrar_fonte_sync,
     executar_sincronizacao_fonte,
     executar_todas_sincronizacoes,

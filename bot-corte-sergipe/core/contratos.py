@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-RAIZ_PROJETO: Path = Path(__file__).resolve().parent
+from core.config import RAIZ_PROJETO
 
 CONTRATO_CORTE: str = "corte_religacao"
 CONTRATO_FTE: str = "fte_recadastro"

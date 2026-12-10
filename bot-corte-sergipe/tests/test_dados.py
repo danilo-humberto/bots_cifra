@@ -7,7 +7,7 @@ from io import BytesIO
 import pandas as pd
 import pytest
 
-from config import (
+from core.config import (
     META_CARRO_PADRAO,
     META_MOTO_PADRAO,
     MODO_CONTAGEM_LINHAS,
@@ -17,7 +17,7 @@ from config import (
     config_padrao,
     salvar_config,
 )
-from dados import (
+from core.dados import (
     COLUNAS_LGPD_PROIBIDAS,
     avaliar_metas,
     carregar_arquivo_local_com_cache,

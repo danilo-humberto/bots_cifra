@@ -19,7 +19,7 @@ from typing import Any, Callable
 import pandas as pd
 from google import genai
 
-from banco import (
+from dominio.corte.banco import (
     LIMITE_LINHAS_SQL_MAXIMO,
     LIMITE_LINHAS_SQL_PADRAO,
     avaliar_metas_banco,
@@ -34,7 +34,7 @@ from banco import (
     listar_ciclos_banco,
     resumo_banco,
 )
-from banco_fte import (
+from dominio.fte.banco import (
     DIMENSOES_DETALHAMENTO_FTE_PERMITIDAS,
     METRICAS_RANKING_FTE_PERMITIDAS,
     NIVEIS_RANKING_FTE_PERMITIDOS,
@@ -50,8 +50,8 @@ from banco_fte import (
     normalizar_nome_fte,
     resumo_banco_fte,
 )
-from config import META_AGENTE_FTE_PADRAO, MODO_CONTAGEM_UNICA, VEICULO_PADRAO
-from contratos import (
+from core.config import META_AGENTE_FTE_PADRAO, MODO_CONTAGEM_UNICA, VEICULO_PADRAO
+from core.contratos import (
     CONTRATO_CORTE,
     CONTRATO_FTE,
     descrever_capacidades_ausentes,
@@ -60,7 +60,7 @@ from contratos import (
     validar_contrato_id,
     verificar_capacidade,
 )
-from dados import (
+from core.dados import (
     DIMENSOES_GRAFICO_PERMITIDAS,
     avaliar_metas,
     contar_operadores,
@@ -68,7 +68,7 @@ from dados import (
     listar_ciclos,
     resumo_planilha,
 )
-from graficos import (
+from dominio.corte.graficos import (
     EspecificacaoGrafico,
     FORMATOS_VALOR_GRAFICO,
     METRICAS_COMPARATIVO_VALIDAS,
@@ -77,7 +77,7 @@ from graficos import (
     gerar_especificacao_grafico,
     gerar_grafico_dinamico_sql,
 )
-from graficos_fte import (
+from dominio.fte.graficos import (
     TIPOS_GRAFICO_FTE_VALIDOS,
     gerar_especificacao_grafico_fte,
     gerar_grafico_dinamico_sql_fte,

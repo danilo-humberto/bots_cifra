@@ -13,9 +13,9 @@ from typing import Any
 
 from fpdf import FPDF
 
-from auditoria import detectar_anomalias_banco
-from auditoria_fte import detectar_anomalias_fte
-from banco import (
+from dominio.corte.auditoria import detectar_anomalias_banco
+from dominio.fte.auditoria import detectar_anomalias_fte
+from dominio.corte.banco import (
     agrupar_por_dimensao_banco,
     avaliar_metas_banco,
     comparar_ciclos_banco,
@@ -25,7 +25,7 @@ from banco import (
     consultar_tempos_e_sla_banco,
     listar_ciclos_banco,
 )
-from banco_fte import (
+from dominio.fte.banco import (
     avaliar_metas_fte,
     comparar_periodos_fte,
     consultar_painel_producao_fte,
@@ -34,8 +34,8 @@ from banco_fte import (
     listar_agentes_fora_lista_fte,
     listar_periodos_fte,
 )
-from config import MODO_CONTAGEM_UNICA, carregar_config, carregar_config_fte
-from contratos import (
+from core.config import MODO_CONTAGEM_UNICA, carregar_config, carregar_config_fte
+from core.contratos import (
     CONTRATO_CORTE,
     CONTRATO_FTE,
     mensagem_capacidade_ausente,

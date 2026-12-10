@@ -24,10 +24,11 @@ MODO_CONTAGEM_LINHAS: str = "todas_linhas"
 MODOS_CONTAGEM_VALIDOS: tuple[str, ...] = (MODO_CONTAGEM_UNICA, MODO_CONTAGEM_LINHAS)
 MODO_CONTAGEM_PADRAO: str = MODO_CONTAGEM_UNICA
 
-CONFIG_PADRAO_PATH: Path = Path(__file__).resolve().parent / "config.json"
+RAIZ_PROJETO: Path = Path(__file__).resolve().parent.parent
+CONFIG_PADRAO_PATH: Path = RAIZ_PROJETO / "config.json"
 
 META_AGENTE_FTE_PADRAO: int = 50
-CONFIG_FTE_PADRAO_PATH: Path = Path(__file__).resolve().parent / "config_fte.json"
+CONFIG_FTE_PADRAO_PATH: Path = RAIZ_PROJETO / "config_fte.json"
 
 
 def config_padrao() -> dict[str, Any]:

@@ -20,7 +20,7 @@ from typing import Any
 import altair as alt
 import pandas as pd
 
-from banco import (
+from dominio.corte.banco import (
     LIMITE_LINHAS_SQL_MAXIMO,
     agrupar_por_dimensao_banco,
     avaliar_metas_banco,
@@ -32,8 +32,8 @@ from banco import (
     ranking_equipes_banco,
     resumo_banco,
 )
-from config import MODO_CONTAGEM_UNICA, VEICULO_PADRAO
-from dados import (
+from core.config import MODO_CONTAGEM_UNICA, VEICULO_PADRAO
+from core.dados import (
     DIMENSOES_GRAFICO_PERMITIDAS,
     agrupar_por_dimensao,
     avaliar_metas,

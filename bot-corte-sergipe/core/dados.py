@@ -29,7 +29,7 @@ from typing import Any, BinaryIO
 
 import pandas as pd
 
-from config import (
+from core.config import (
     META_CARRO_PADRAO,
     META_MOTO_PADRAO,
     MODO_CONTAGEM_LINHAS,
@@ -90,7 +90,9 @@ ROTULOS_STATUS_CANONICOS: dict[str, str] = {
     "em rota": "Em rota",
     "iniciado": "Iniciado",
 }
-CACHE_PARQUET_DIR: Path = Path(__file__).resolve().parent / ".cache_planilhas"
+from core.config import RAIZ_PROJETO
+
+CACHE_PARQUET_DIR: Path = RAIZ_PROJETO / ".cache_planilhas"
 
 
 def padronizar_rotulo_status(valor: Any) -> str | None:

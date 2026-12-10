@@ -16,8 +16,8 @@ from typing import Any
 import altair as alt
 import pandas as pd
 
-from banco import LIMITE_LINHAS_SQL_MAXIMO
-from banco_fte import (
+from dominio.corte.banco import LIMITE_LINHAS_SQL_MAXIMO
+from dominio.fte.banco import (
     CLASSIFICACOES_FTE,
     avaliar_metas_fte,
     comparar_periodos_fte,
@@ -28,10 +28,10 @@ from banco_fte import (
     consultar_sql_analitico_fte,
     normalizar_nome_fte,
 )
-from config import META_AGENTE_FTE_PADRAO
-from contratos import CONTRATO_FTE
-from dados import normalizar_chave_texto
-from graficos import (
+from core.config import META_AGENTE_FTE_PADRAO
+from core.contratos import CONTRATO_FTE
+from core.dados import normalizar_chave_texto
+from dominio.corte.graficos import (
     CORES_FAIXAS_META,
     FORMATOS_VALOR_GRAFICO,
     ORDEM_FAIXAS_META,

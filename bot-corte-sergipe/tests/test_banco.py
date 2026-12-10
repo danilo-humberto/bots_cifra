@@ -9,8 +9,8 @@ from typing import Any
 import duckdb
 import pandas as pd
 
-from agente import perguntar_ao_agente
-from banco import (
+from core.agente import perguntar_ao_agente
+from dominio.corte.banco import (
     TABELA_EQUIPES,
     TABELA_FECHAMENTO,
     TABELA_SERVICOS,
@@ -34,9 +34,9 @@ from banco import (
     reconstruir_banco_completo,
     resumo_banco,
 )
-from config import config_padrao
-from dados import COLUNAS_LGPD_PROIBIDAS
-from importar_banco import main as cli_importar_main
+from core.config import config_padrao
+from core.dados import COLUNAS_LGPD_PROIBIDAS
+from scripts.importar_banco import main as cli_importar_main
 
 
 def _criar_planilhas_sinteticas_3_tabelas(tmp_path):
@@ -165,7 +165,7 @@ def _criar_planilhas_sinteticas_3_tabelas(tmp_path):
 
 
 def test_normalizadores_codigo_e_ciclo() -> None:
-    from banco import _limpar_str
+    from dominio.corte.banco import _limpar_str
 
     assert normalizar_codigo_equipe("'-> SER078T") == "78"
     assert normalizar_codigo_equipe("SER108T") == "108"
@@ -485,7 +485,7 @@ def test_opcao_a_vazio_em_aba_fechada_vira_zero_e_preserva_4_casas_decimais(tmp_
 
 
 def test_inicializar_banco_corte_popula_cadastros_padrao_e_idempotente(tmp_path) -> None:
-    from cadastros_corte_padrao import (
+    from dominio.corte.cadastros_padrao import (
         EQUIPES_CORTE_PADRAO,
         SERVICOS_VALORES_CORTE_PADRAO,
     )
@@ -510,7 +510,7 @@ def test_inicializar_banco_corte_popula_cadastros_padrao_e_idempotente(tmp_path)
 
 
 def test_reconstruir_banco_com_fallback_preserva_cadastros_padrao(tmp_path) -> None:
-    from cadastros_corte_padrao import (
+    from dominio.corte.cadastros_padrao import (
         EQUIPES_CORTE_PADRAO,
         SERVICOS_VALORES_CORTE_PADRAO,
     )

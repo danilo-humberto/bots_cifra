@@ -26,7 +26,7 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from auditoria import (
+from dominio.corte.auditoria import (
     ANOMALIA_COORD_REPETIDA,
     ANOMALIA_DESLOCAMENTO_SUSPEITO,
     ANOMALIA_RAJADA_TEMPORAL,
@@ -49,7 +49,7 @@ from auditoria import (
     obter_opcoes_filtros_auditoria_banco,
     paginar_apontamentos,
 )
-from config import MODO_CONTAGEM_UNICA
+from core.config import MODO_CONTAGEM_UNICA
 
 
 def _fmt_int(valor: int | float) -> str:

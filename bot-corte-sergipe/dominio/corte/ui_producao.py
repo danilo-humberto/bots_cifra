@@ -21,14 +21,14 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from banco import (
+from dominio.corte.banco import (
     cadastrar_equipe_banco,
     consultar_painel_producao_banco,
     obter_opcoes_filtros_painel_banco,
 )
-from config import MODO_CONTAGEM_UNICA
-from painel_sync_api import renderizar_bloco_resumo_executivo_corte
-from relatorios_painel import (
+from core.config import MODO_CONTAGEM_UNICA
+from core.ui_sync_api import renderizar_bloco_resumo_executivo_corte
+from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
     gerar_pdf_mobile,
     gerar_resumo_whatsapp,

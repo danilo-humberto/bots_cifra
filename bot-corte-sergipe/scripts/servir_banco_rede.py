@@ -5,10 +5,10 @@ o DBeaver (driver **PostgreSQL**), com usuário e senha, sem precisar compartilh
 pastas do Windows nem expor o arquivo ``.env``.
 
 Uso básico:
-    .\\.venv\\Scripts\\python.exe servir_banco_rede.py
+    .\\.venv\\Scripts\\python.exe scripts\\servir_banco_rede.py
 
 Com credenciais personalizadas (ou via variáveis no .env):
-    .\\.venv\\Scripts\\python.exe servir_banco_rede.py --user analista --password sua_senha --port 5433
+    .\\.venv\\Scripts\\python.exe scripts\\servir_banco_rede.py --user analista --password sua_senha --port 5433
 """
 
 from __future__ import annotations
@@ -35,7 +35,11 @@ from buenavista.backends.duckdb import (
 from buenavista.core import BVType
 from dotenv import load_dotenv
 
-BANCO_PADRAO = Path(__file__).resolve().parent / "producao_corte.duckdb"
+_RAIZ = Path(__file__).resolve().parent.parent
+if str(_RAIZ) not in sys.path:
+    sys.path.insert(0, str(_RAIZ))
+
+BANCO_PADRAO = _RAIZ / "producao_corte.duckdb"
 
 
 def to_bvtype_compat(t: pa.DataType) -> BVType:

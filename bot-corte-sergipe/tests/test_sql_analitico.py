@@ -19,16 +19,16 @@ import duckdb
 import pandas as pd
 import pytest
 
-from agente import DECLARACOES_FERRAMENTAS, perguntar_ao_agente
-from banco import (
+from core.agente import DECLARACOES_FERRAMENTAS, perguntar_ao_agente
+from dominio.corte.banco import (
     LIMITE_LINHAS_SQL_MAXIMO,
     ErroSegurancaSQL,
     consultar_sql_analitico_banco,
     reconstruir_banco_completo,
     validar_sql_analitico,
 )
-from config import config_padrao
-from dados import COLUNAS_LGPD_PROIBIDAS
+from core.config import config_padrao
+from core.dados import COLUNAS_LGPD_PROIBIDAS
 
 
 @pytest.fixture(scope="module")

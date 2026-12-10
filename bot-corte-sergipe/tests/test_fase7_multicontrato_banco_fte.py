@@ -15,10 +15,10 @@ RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-import banco_fte  # noqa: E402
-from agentes_fte_padrao import AGENTES_FTE_PADRAO  # noqa: E402
-from banco import BANCO_PADRAO_PATH  # noqa: E402
-from config import (  # noqa: E402
+import dominio.fte.banco as banco_fte  # noqa: E402
+from dominio.fte.agentes_padrao import AGENTES_FTE_PADRAO  # noqa: E402
+from dominio.corte.banco import BANCO_PADRAO_PATH  # noqa: E402
+from core.config import (  # noqa: E402
     CONFIG_FTE_PADRAO_PATH,
     CONFIG_PADRAO_PATH,
     META_AGENTE_FTE_PADRAO,
@@ -29,7 +29,7 @@ from config import (  # noqa: E402
     salvar_config_fte,
     sanitizar_config_fte,
 )
-from contratos import (  # noqa: E402
+from core.contratos import (  # noqa: E402
     CAMPOS_CAPACIDADE,
     CONTRATO_CORTE,
     CONTRATO_FTE,

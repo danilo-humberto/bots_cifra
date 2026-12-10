@@ -32,18 +32,18 @@ import requests
 import sqlglot
 from sqlglot import exp
 
-from banco import (
+from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
     adicionar_ou_atualizar_ciclo_fechamento,
     atualizar_equipes_banco,
 )
-from banco_fte import (
+from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
     carregar_arquivos_fte,
 )
-from contratos import CONTRATO_CORTE, CONTRATO_FTE, CONTRATOS_VALIDOS
+from core.contratos import CONTRATO_CORTE, CONTRATO_FTE, CONTRATOS_VALIDOS
 
-RAIZ_PROJETO: Path = Path(__file__).resolve().parent
+from core.config import RAIZ_PROJETO
 SYNC_CONFIG_PADRAO_PATH: Path = RAIZ_PROJETO / "sync_config.json"
 
 TIPOS_FONTE_SYNC: tuple[str, ...] = (

@@ -15,15 +15,15 @@ RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-import banco_fte  # noqa: E402
-from contratos import CONTRATO_FTE, mensagem_capacidade_ausente  # noqa: E402
-from painel_producao_fte import (  # noqa: E402
+import dominio.fte.banco as banco_fte  # noqa: E402
+from core.contratos import CONTRATO_FTE, mensagem_capacidade_ausente  # noqa: E402
+from dominio.fte.ui_producao import (  # noqa: E402
     OPCOES_ORDENACAO_FTE,
     ordenar_agentes_fte,
     ordenar_equipes_fte,
     ordenar_regionais_fte,
 )
-from relatorios_painel_fte import (  # noqa: E402
+from dominio.fte.relatorios import (  # noqa: E402
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
     gerar_pdf_mobile_fte,

@@ -24,8 +24,8 @@ from typing import Any
 import duckdb
 import pandas as pd
 
-from agente import perguntar_ao_agente
-from banco import (
+from core.agente import perguntar_ao_agente
+from dominio.corte.banco import (
     MIGRATION_001_PATH,
     VIEW_ENRIQUECIDA,
     aplicar_migrations_banco,
@@ -39,9 +39,9 @@ from banco import (
     reconstruir_banco_completo,
     sincronizar_mapa_veiculos_para_banco,
 )
-from config import config_padrao
-from dados import COLUNAS_LGPD_PROIBIDAS
-from importar_banco import main as cli_importar_main
+from core.config import config_padrao
+from core.dados import COLUNAS_LGPD_PROIBIDAS
+from scripts.importar_banco import main as cli_importar_main
 
 
 def _criar_planilhas_fase2(tmp_path):

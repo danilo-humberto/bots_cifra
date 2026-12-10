@@ -28,7 +28,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from banco_fte import (
+from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
     consultar_painel_producao_fte,
     listar_agentes_fte,
@@ -36,9 +36,9 @@ from banco_fte import (
     salvar_agente_fte,
     vincular_alias_agente_fte,
 )
-from config import META_AGENTE_FTE_PADRAO, salvar_config_fte
-from painel_sync_api import renderizar_bloco_resumo_executivo_fte
-from relatorios_painel_fte import (
+from core.config import META_AGENTE_FTE_PADRAO, salvar_config_fte
+from core.ui_sync_api import renderizar_bloco_resumo_executivo_fte
+from dominio.fte.relatorios import (
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
     gerar_pdf_mobile_fte,

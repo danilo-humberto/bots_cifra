@@ -2,13 +2,13 @@ r"""CLI para construir e atualizar o banco DuckDB de 3 tabelas (fechamento, equi
 
 Exemplos de uso:
   1. Reconstruir o banco completo (derruba o antigo e aplica migrations/001_schema_inicial.sql):
-     .\.venv\Scripts\python.exe importar_banco.py --fechamento base_fechamento.xlsx --equipes Valores__Igua.xlsx
+     .\.venv\Scripts\python.exe scripts\importar_banco.py --fechamento base_fechamento.xlsx --equipes Valores__Igua.xlsx
 
   2. Adicionar ou atualizar apenas um ciclo novo (mantendo histórico, equipes e preços):
-     .\.venv\Scripts\python.exe importar_banco.py --adicionar-ciclo ciclo_11.xlsx
+     .\.venv\Scripts\python.exe scripts\importar_banco.py --adicionar-ciclo ciclo_11.xlsx
 
   3. Atualizar apenas a tabela de equipes (aba 'Códigos TOA'):
-     .\.venv\Scripts\python.exe importar_banco.py --atualizar-equipes Valores__Igua.xlsx
+     .\.venv\Scripts\python.exe scripts\importar_banco.py --atualizar-equipes Valores__Igua.xlsx
 """
 
 from __future__ import annotations
@@ -17,7 +17,11 @@ import argparse
 import sys
 from pathlib import Path
 
-from banco import (
+_RAIZ = str(Path(__file__).resolve().parent.parent)
+if _RAIZ not in sys.path:
+    sys.path.insert(0, _RAIZ)
+
+from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
     adicionar_ou_atualizar_ciclo_fechamento,
     aplicar_migrations_banco,

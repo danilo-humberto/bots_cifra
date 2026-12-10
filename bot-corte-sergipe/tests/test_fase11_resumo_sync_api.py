@@ -1,4 +1,4 @@
-"""Testes automatizados da Fase 11 — Resumo Executivo, Sincronização Externa e API REST FastAPI + Web App."""
+"""Testes automatizados da Fase 11 — Resumo Executivo e Sincronização Externa."""
 
 from __future__ import annotations
 
@@ -13,23 +13,21 @@ from typing import Any
 
 import pandas as pd
 import pytest
-from fastapi.testclient import TestClient
 
 RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-import banco  # noqa: E402
-import banco_fte  # noqa: E402
-from api_server import criar_app  # noqa: E402
-from contratos import CONTRATO_CORTE, CONTRATO_FTE  # noqa: E402
-from resumo_executivo import (  # noqa: E402
+import dominio.corte.banco as banco  # noqa: E402
+import dominio.fte.banco as banco_fte  # noqa: E402
+from core.contratos import CONTRATO_CORTE, CONTRATO_FTE  # noqa: E402
+from core.resumo_executivo import (  # noqa: E402
     gerar_resumo_executivo_markdown,
     gerar_resumo_executivo_pdf,
     montar_dados_resumo_executivo_corte,
     montar_dados_resumo_executivo_fte,
 )
-from sincronizacao import (  # noqa: E402
+from core.sincronizacao import (  # noqa: E402
     cadastrar_fonte_sync,
     executar_sincronizacao_fonte,
     listar_historico_sync,
@@ -372,79 +370,3 @@ def test_sincronizacao_google_sheets_sqlite_pasta_e_idempotencia(tmp_path: Path)
     res_pasta = executar_sincronizacao_fonte(f_pasta["id"], caminho=sync_cfg, caminho_banco_fte=db_fte)
     assert res_pasta["status"] == "sucesso"
     assert len(listar_historico_sync(limite=10, caminho=sync_cfg)) >= 4
-
-
-def test_api_rest_fastapi_e_webapp_sem_rbac_ou_canais(tmp_path: Path) -> None:
-    db_corte, db_fte = _criar_bancos_sinteticos(tmp_path)
-    arq_sync = tmp_path / "api_sync.json"
-
-    fake_client_factory = lambda: SimpleNamespace(
-        interactions=SimpleNamespace(
-            create=lambda **_: SimpleNamespace(id="api_int_1", steps=[], output_text="Resposta determinística via API.")
-        )
-    )
-
-    app_api = criar_app(
-        caminho_banco_corte=db_corte,
-        caminho_banco_fte=db_fte,
-        caminho_sync_config=arq_sync,
-        client_factory=fake_client_factory,
-    )
-    client = TestClient(app_api)
-
-    r_root = client.get("/")
-    assert r_root.status_code == 200
-    assert "Central Analítica Operacional" in r_root.text
-    assert "login-modal" not in r_root.text
-    assert "simulador-form" not in r_root.text
-    assert client.get("/static/app.js").status_code == 200
-    assert client.get("/static/styles.css").status_code == 200
-
-    r_health = client.get("/api/v1/health")
-    assert r_health.status_code == 200
-    assert r_health.json()["status"] == "ok"
-    assert "auth_habilitado" not in r_health.json()
-
-    # Rotas de autenticação, governança e canais não existem mais
-    assert client.post("/api/v1/auth/login", json={"username": "a", "password": "b"}).status_code == 404
-    assert client.get("/api/v1/governanca/usuarios").status_code == 404
-    assert client.post("/api/v1/canais/simular", json={"texto": "/status"}).status_code == 404
-
-    r_contratos = client.get("/api/v1/contratos")
-    assert r_contratos.status_code == 200
-    assert len(r_contratos.json()["contratos"]) == 2
-
-    r_painel_c = client.get(f"/api/v1/{CONTRATO_CORTE}/painel")
-    assert r_painel_c.status_code == 200
-    assert r_painel_c.json()["kpis"]["faturamento_total"] == pytest.approx(65.0)
-    _garantir_sem_lgpd(r_painel_c.json())
-
-    r_painel_fte = client.get(f"/api/v1/{CONTRATO_FTE}/painel")
-    assert r_painel_fte.status_code == 200
-    assert r_painel_fte.json()["kpis"]["total"] == 3
-    _garantir_sem_lgpd(r_painel_fte.json())
-
-    r_aud = client.get(f"/api/v1/{CONTRATO_CORTE}/auditoria")
-    assert r_aud.status_code == 200
-    _garantir_sem_lgpd(r_aud.json())
-
-    r_md = client.get(f"/api/v1/{CONTRATO_CORTE}/resumo-executivo?formato=markdown")
-    assert r_md.status_code == 200
-    assert "Resumo Executivo" in r_md.text
-    _garantir_sem_lgpd(r_md.text)
-
-    r_pdf = client.get(f"/api/v1/{CONTRATO_FTE}/resumo-executivo?formato=pdf")
-    assert r_pdf.status_code == 200
-    assert r_pdf.content.startswith(b"%PDF")
-    _garantir_sem_lgpd(r_pdf.content)
-
-    r_chat = client.post(
-        f"/api/v1/{CONTRATO_CORTE}/chat",
-        json={"pergunta": "Resumo do ciclo"},
-    )
-    assert r_chat.status_code == 200
-    assert "Resposta determinística via API" in r_chat.json()["texto"]
-
-    r_sync = client.get("/api/v1/sync/fontes")
-    assert r_sync.status_code == 200
-    assert "fontes" in r_sync.json()

@@ -33,7 +33,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from auditoria import (
+from dominio.corte.auditoria import (
     ANOMALIA_COORD_REPETIDA,
     ANOMALIA_DESLOCAMENTO_SUSPEITO,
     ANOMALIA_RAJADA_TEMPORAL,
@@ -48,7 +48,7 @@ from auditoria import (
     _normalizar_busca,
     paginar_apontamentos,
 )
-from banco_fte import (
+from dominio.fte.banco import (
     CLASSIFICACOES_FTE,
     TABELA_AGENTES_FTE,
     TABELA_ALIASES_FTE,
@@ -65,9 +65,9 @@ from banco_fte import (
     banco_fte_existe_e_valido,
     normalizar_nome_fte,
 )
-from config import META_AGENTE_FTE_PADRAO
-from contratos import CONTRATO_FTE, ROTULOS_CAPACIDADES, mensagem_capacidade_ausente
-from geo import (
+from core.config import META_AGENTE_FTE_PADRAO
+from core.contratos import CONTRATO_FTE, ROTULOS_CAPACIDADES, mensagem_capacidade_ausente
+from core.geo import (
     SERGIPE_LAT_MAX,
     SERGIPE_LAT_MIN,
     SERGIPE_LON_MAX,

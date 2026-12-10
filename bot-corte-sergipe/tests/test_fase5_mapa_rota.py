@@ -10,13 +10,13 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from banco import (
+from dominio.corte.banco import (
     consultar_pontos_mapa_banco,
     consultar_sql_analitico_banco,
     obter_opcoes_filtros_mapa_banco,
     reconstruir_banco_completo,
 )
-from geo import (
+from core.geo import (
     CATEGORIA_FORA_SLA,
     CATEGORIA_IMPRODUTIVA,
     CATEGORIA_OUTROS,

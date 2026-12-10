@@ -26,13 +26,13 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from agente import montar_atalhos_executivos, perguntar_ao_agente
-from banco import (
+from core.agente import montar_atalhos_executivos, perguntar_ao_agente
+from dominio.corte.banco import (
     comparar_ciclos_banco,
     reconstruir_banco_completo,
 )
-from config import config_padrao
-from graficos import (
+from core.config import config_padrao
+from dominio.corte.graficos import (
     construir_grafico_altair,
     gerar_especificacao_grafico,
     gerar_grafico_dinamico_sql,

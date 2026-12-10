@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from banco import (
+from dominio.corte.banco import (
     cadastrar_equipe_banco,
     consultar_painel_producao_banco,
     consultar_pendencias_cadastro_banco,
@@ -16,8 +16,8 @@ from banco import (
     obter_opcoes_filtros_painel_banco,
     reconstruir_banco_completo,
 )
-from config import MODO_CONTAGEM_LINHAS, MODO_CONTAGEM_UNICA
-from relatorios_painel import (
+from core.config import MODO_CONTAGEM_LINHAS, MODO_CONTAGEM_UNICA
+from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
     gerar_pdf_mobile,
     gerar_resumo_whatsapp,

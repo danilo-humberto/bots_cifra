@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from auditoria import (
+from dominio.corte.auditoria import (
     ANOMALIA_COORD_REPETIDA,
     ANOMALIA_DESLOCAMENTO_SUSPEITO,
     ANOMALIA_RAJADA_TEMPORAL,
@@ -28,7 +28,7 @@ from auditoria import (
     obter_opcoes_filtros_auditoria_banco,
     paginar_apontamentos,
 )
-from banco import reconstruir_banco_completo
+from dominio.corte.banco import reconstruir_banco_completo
 
 # Sentinelas LGPD — JAMAIS podem aparecer em retornos ou exportações da Fase 6
 _SENTINELAS_LGPD = (
@@ -634,5 +634,5 @@ def test_opcoes_filtros_auditoria_e_imports_ui(banco_auditoria: Path) -> None:
     assert "CARLOS CARRO" in opcoes["equipes"]
 
     # Smoke import dos módulos de interface da Fase 6
-    import auditoria_monitoramento  # noqa: F401
-    import mapa_rota  # noqa: F401
+    import dominio.corte.ui_auditoria as auditoria_monitoramento  # noqa: F401
+    import dominio.corte.ui_mapa as mapa_rota  # noqa: F401

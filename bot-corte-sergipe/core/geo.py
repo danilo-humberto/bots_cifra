@@ -27,7 +27,7 @@ from typing import Any, Sequence
 
 from fpdf import FPDF
 
-from relatorios_painel import (
+from dominio.corte.relatorios import (
     PDF_MOBILE_ALTURA_MM,
     PDF_MOBILE_LARGURA_MM,
     _texto_pdf,

@@ -18,8 +18,8 @@ RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-import banco_fte  # noqa: E402
-from agente import (  # noqa: E402
+import dominio.fte.banco as banco_fte  # noqa: E402
+from core.agente import (  # noqa: E402
     DECLARACOES_FERRAMENTAS,
     DECLARACOES_FERRAMENTAS_FTE,
     SYSTEM_PROMPT,
@@ -29,11 +29,11 @@ from agente import (  # noqa: E402
     obter_configuracao_agente_contrato,
     perguntar_ao_agente,
 )
-from banco import ErroSegurancaSQL, LIMITE_LINHAS_SQL_MAXIMO  # noqa: E402
-from config import config_fte_padrao, config_padrao  # noqa: E402
-from contratos import CONTRATO_CORTE, CONTRATO_FTE  # noqa: E402
-from dados import preparar_dataframe  # noqa: E402
-from graficos_fte import (  # noqa: E402
+from dominio.corte.banco import ErroSegurancaSQL, LIMITE_LINHAS_SQL_MAXIMO  # noqa: E402
+from core.config import config_fte_padrao, config_padrao  # noqa: E402
+from core.contratos import CONTRATO_CORTE, CONTRATO_FTE  # noqa: E402
+from core.dados import preparar_dataframe  # noqa: E402
+from dominio.fte.graficos import (  # noqa: E402
     TIPOS_GRAFICO_FTE_VALIDOS,
     construir_grafico_altair_fte,
     construir_paineis_metas_fte,

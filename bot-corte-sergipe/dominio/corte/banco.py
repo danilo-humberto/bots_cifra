@@ -41,18 +41,18 @@ import pandas as pd
 from openpyxl import Workbook
 from python_calamine import CalamineWorkbook
 
-from cadastros_corte_padrao import (
+from dominio.corte.cadastros_padrao import (
     EQUIPES_CORTE_PADRAO,
     SERVICOS_VALORES_CORTE_PADRAO,
 )
-from config import (
+from core.config import (
     META_CARRO_PADRAO,
     META_MOTO_PADRAO,
     MODO_CONTAGEM_LINHAS,
     MODO_CONTAGEM_UNICA,
     VEICULO_PADRAO,
 )
-from dados import (
+from core.dados import (
     COLUNAS_LGPD_PROIBIDAS,
     DIMENSOES_GRAFICO_PERMITIDAS,
     ROTULOS_STATUS_CANONICOS,
@@ -63,7 +63,7 @@ from dados import (
     padronizar_rotulo_status,
     resolver_nome_ciclo,
 )
-from geo import (
+from core.geo import (
     ORDEM_CATEGORIAS,
     classificar_marcador_operacao,
     construir_rota_cronologica_dia,
@@ -73,7 +73,7 @@ from geo import (
     obter_rotulo_categoria,
 )
 
-RAIZ_PROJETO: Path = Path(__file__).resolve().parent
+from core.config import RAIZ_PROJETO
 BANCO_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_corte.duckdb"
 MIGRATIONS_DIR: Path = RAIZ_PROJETO / "migrations"
 MIGRATION_001_PATH: Path = MIGRATIONS_DIR / "001_schema_inicial.sql"

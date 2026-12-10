@@ -23,11 +23,11 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from banco_fte import (
+from dominio.fte.banco import (
     consultar_pontos_mapa_fte,
     obter_opcoes_filtros_mapa_fte,
 )
-from geo import (
+from core.geo import (
     METADADOS_CATEGORIAS_FTE,
     ORDEM_CATEGORIAS_FTE,
     filtrar_pontos_no_poligono,
@@ -36,7 +36,7 @@ from geo import (
     gerar_pdf_mobile_laco_fte,
     obter_rotulo_categoria_fte,
 )
-from mapa_rota import _CAMADAS_BASE, _MODOS_RENDER, _mapa_leaflet_component
+from dominio.corte.ui_mapa import _CAMADAS_BASE, _MODOS_RENDER, _mapa_leaflet_component
 
 _CAT_FTE_PARA_INDICE: dict[str, int] = {
     cat: idx for idx, cat in enumerate(ORDEM_CATEGORIAS_FTE)

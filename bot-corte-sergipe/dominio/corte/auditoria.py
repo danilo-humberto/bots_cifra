@@ -40,7 +40,7 @@ from typing import Any, BinaryIO, Sequence
 import duckdb
 import pandas as pd
 
-from banco import (
+from dominio.corte.banco import (
     STATUS_CONCLUIDO_CHAVE,
     TABELA_EQUIPES,
     TABELA_FECHAMENTO,
@@ -52,9 +52,9 @@ from banco import (
     normalizar_codigo_equipe,
     normalizar_veiculo,
 )
-from config import META_CARRO_PADRAO, META_MOTO_PADRAO, VEICULO_PADRAO
-from dados import resolver_nome_ciclo
-from geo import (
+from core.config import META_CARRO_PADRAO, META_MOTO_PADRAO, VEICULO_PADRAO
+from core.dados import resolver_nome_ciclo
+from core.geo import (
     SERGIPE_LAT_MAX,
     SERGIPE_LAT_MIN,
     SERGIPE_LON_MAX,

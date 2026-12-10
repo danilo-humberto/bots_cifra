@@ -8,9 +8,9 @@ from typing import Any
 
 import pandas as pd
 
-from agente import perguntar_ao_agente
-from config import config_padrao
-from dados import preparar_dataframe
+from core.agente import perguntar_ao_agente
+from core.config import config_padrao
+from core.dados import preparar_dataframe
 
 
 class _FakeInteractionsResource:

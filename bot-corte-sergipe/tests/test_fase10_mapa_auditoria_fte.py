@@ -17,8 +17,8 @@ RAIZ = Path(__file__).resolve().parent.parent
 if str(RAIZ) not in sys.path:
     sys.path.insert(0, str(RAIZ))
 
-import banco_fte  # noqa: E402
-from auditoria import (  # noqa: E402
+import dominio.fte.banco as banco_fte  # noqa: E402
+from dominio.corte.auditoria import (  # noqa: E402
     ANOMALIA_COORD_REPETIDA,
     ANOMALIA_DESLOCAMENTO_SUSPEITO,
     ANOMALIA_RAJADA_TEMPORAL,
@@ -28,7 +28,7 @@ from auditoria import (  # noqa: E402
     SEMAFORO_VERDE,
     SEMAFORO_VERMELHO,
 )
-from auditoria_fte import (  # noqa: E402
+from dominio.fte.auditoria import (  # noqa: E402
     ParametrosAuditoriaFTE,
     consultar_apontamentos_paginados_fte,
     consultar_monitoramento_ritmo_fte,
@@ -41,7 +41,7 @@ from auditoria_fte import (  # noqa: E402
     obter_avisos_capacidades_ausentes_auditoria_fte,
     obter_opcoes_filtros_auditoria_fte,
 )
-from geo import (  # noqa: E402
+from core.geo import (  # noqa: E402
     construir_rota_cronologica_dia_fte,
     filtrar_pontos_no_poligono,
     formatar_intervalo_segundos,

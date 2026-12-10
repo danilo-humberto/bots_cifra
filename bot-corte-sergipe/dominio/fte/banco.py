@@ -35,9 +35,9 @@ import duckdb
 import pandas as pd
 from python_calamine import CalamineWorkbook
 
-from agentes_fte_padrao import AGENTES_FTE_PADRAO
-from config import META_AGENTE_FTE_PADRAO
-from geo import (
+from dominio.fte.agentes_padrao import AGENTES_FTE_PADRAO
+from core.config import META_AGENTE_FTE_PADRAO
+from core.geo import (
     ORDEM_CATEGORIAS_FTE,
     construir_rota_cronologica_dia_fte,
     coordenada_dentro_de_sergipe,
@@ -45,7 +45,7 @@ from geo import (
     obter_cor_categoria_fte,
     obter_rotulo_categoria_fte,
 )
-from banco import (
+from dominio.corte.banco import (
     ErroSegurancaSQL,
     FUNCOES_SQL_PROIBIDAS,
     LIMITE_LINHAS_SQL_MAXIMO,
@@ -63,7 +63,7 @@ from banco import (
     _usar_conexao_sql_segura,
 )
 
-RAIZ_PROJETO: Path = Path(__file__).resolve().parent
+from core.config import RAIZ_PROJETO
 BANCO_FTE_PADRAO_PATH: Path = RAIZ_PROJETO / "producao_fte_recadastro.duckdb"
 MIGRATIONS_FTE_DIR: Path = RAIZ_PROJETO / "migrations" / "fte"
 MIGRATION_FTE_001_PATH: Path = MIGRATIONS_FTE_DIR / "001_schema_fte.sql"

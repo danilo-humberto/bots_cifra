@@ -26,11 +26,11 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from banco import (
+from dominio.corte.banco import (
     consultar_pontos_mapa_banco,
     obter_opcoes_filtros_mapa_banco,
 )
-from geo import (
+from core.geo import (
     CATEGORIA_FORA_SLA,
     CATEGORIA_IMPRODUTIVA,
     CATEGORIA_OUTROS,
@@ -44,7 +44,8 @@ from geo import (
     obter_rotulo_categoria,
 )
 
-_DIR_COMPONENTE_MAPA = Path(__file__).resolve().parent / "componentes" / "mapa_leaflet"
+from core.config import RAIZ_PROJETO
+_DIR_COMPONENTE_MAPA = RAIZ_PROJETO / "componentes" / "mapa_leaflet"
 _mapa_leaflet_component = components.declare_component(
     "mapa_leaflet_corte",
     path=str(_DIR_COMPONENTE_MAPA),

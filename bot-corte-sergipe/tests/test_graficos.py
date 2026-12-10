@@ -7,21 +7,21 @@ from typing import Any
 
 import pandas as pd
 
-from agente import perguntar_ao_agente
-from banco import (
+from core.agente import perguntar_ao_agente
+from dominio.corte.banco import (
     agrupar_por_dimensao_banco,
     os_por_ciclo_banco,
     ranking_equipes_banco,
     reconstruir_banco_completo,
 )
-from config import config_padrao
-from dados import (
+from core.config import config_padrao
+from core.dados import (
     agrupar_por_dimensao,
     os_por_ciclo,
     preparar_dataframe,
     ranking_equipes,
 )
-from graficos import (
+from dominio.corte.graficos import (
     construir_grafico_altair,
     construir_paineis_metas,
     gerar_especificacao_grafico,
