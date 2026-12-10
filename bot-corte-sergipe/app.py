@@ -1526,6 +1526,7 @@ def main() -> None:
                 resumo=st.session_state.get("resumo_banco_fte"),
                 config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
                 on_banco_atualizado=_ao_atualizar_fte,
+                on_config_atualizada=_ao_atualizar_config_fte,
                 renderizar_aba_ia_cb=_renderizar_aba_ia if _eh_modo_dev() else None,
                 modo_dev=_eh_modo_dev(),
             )

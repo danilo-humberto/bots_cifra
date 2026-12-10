@@ -431,7 +431,10 @@ def _renderizar_aba_agentes_fte(
                 st.rerun()
 
 
-def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
+def _renderizar_aba_metas_fte(
+    config_fte: dict[str, Any],
+    on_config_atualizada: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
     st.subheader("🎯 Meta por Agente & Regras de Importação")
     st.caption("As alterações são aplicadas imediatamente em todo o painel e no assistente.")
 
@@ -463,8 +466,11 @@ def _renderizar_aba_metas_fte(config_fte: dict[str, Any]) -> None:
                 "deduplicar_por_nr_visita_automatico": bool(novo_dedup),
             }
         )
-        st.session_state["config_fte"] = salva
-        st.session_state["interaction_id"] = None
+        if on_config_atualizada is not None:
+            on_config_atualizada(salva)
+        else:
+            st.session_state["config_fte"] = salva
+            st.session_state["interaction_id"] = None
         st.success("Configurações salvas com sucesso!")
 
 
@@ -517,6 +523,7 @@ def renderizar_view_painel_fte(
     on_banco_atualizado: Callable[[Path], None],
     renderizar_aba_ia_cb: Callable[[], None] | None = None,
     renderizar_aba_sync_api_cb: Callable[[], None] | None = None,
+    on_config_atualizada: Callable[[dict[str, Any]], None] | None = None,
     *,
     modo_dev: bool = False,
 ) -> None:
@@ -562,7 +569,7 @@ def renderizar_view_painel_fte(
     with abas[1]:
         _renderizar_aba_agentes_fte(destino, on_banco_atualizado)
     with abas[2]:
-        _renderizar_aba_metas_fte(config_fte)
+        _renderizar_aba_metas_fte(config_fte, on_config_atualizada=on_config_atualizada)
     with abas[3]:
         _renderizar_aba_exportacao_fte(destino, resumo)
     idx_aba = 4
