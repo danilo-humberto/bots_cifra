@@ -26,7 +26,7 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from agente import (
+from core.agente import (
     MODELO_PADRAO,
     MODELOS_SUGERIDOS,
     RegistroFerramenta,
@@ -34,7 +34,7 @@ from agente import (
     montar_atalhos_executivos_fte,
     perguntar_ao_agente,
 )
-from banco import (
+from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
     RAIZ_PROJETO,
     adicionar_ou_atualizar_ciclo_fechamento,
@@ -53,7 +53,9 @@ from banco import (
     resumo_banco,
     sincronizar_mapa_veiculos_para_banco,
 )
-from config import (
+from core.config import (
+    CONFIG_FTE_PADRAO_PATH,
+    CONFIG_PADRAO_PATH,
     MODO_CONTAGEM_LINHAS,
     MODO_CONTAGEM_UNICA,
     VEICULO_PADRAO,
@@ -61,35 +63,39 @@ from config import (
     carregar_config_fte,
     salvar_config,
 )
-from banco_fte import (
+from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
     banco_fte_existe_e_valido,
     inicializar_banco_fte,
     resumo_banco_fte,
 )
-from contratos import (
+from core.contratos import (
     CONTRATO_CORTE,
     CONTRATO_FTE,
     listar_contratos,
     obter_contrato,
 )
-from graficos import (
+from dominio.corte.graficos import (
     EspecificacaoGrafico,
     construir_grafico_altair,
     construir_paineis_metas,
 )
-from graficos_fte import (
+from dominio.fte.graficos import (
     construir_grafico_altair_fte,
     construir_paineis_metas_fte,
 )
-from auditoria_monitoramento import renderizar_view_auditoria_monitoramento
-from auditoria_monitoramento_fte import renderizar_view_auditoria_monitoramento_fte
-from mapa_rota import renderizar_view_mapa_rota
-from mapa_rota_fte import renderizar_view_mapa_rota_fte
-from painel_config_fte import renderizar_view_painel_fte
-from painel_producao import renderizar_view_producao_metas
-from painel_producao_fte import renderizar_view_producao_metas_fte
-from painel_sync_api import renderizar_aba_sync_api
+from dominio.corte.ui_auditoria import renderizar_view_auditoria_monitoramento
+from dominio.fte.ui_auditoria import renderizar_view_auditoria_monitoramento_fte
+from dominio.corte.ui_mapa import renderizar_view_mapa_rota
+from dominio.fte.ui_mapa import renderizar_view_mapa_rota_fte
+from dominio.fte.ui_config import renderizar_view_painel_fte
+from dominio.corte.ui_producao import renderizar_view_producao_metas
+from dominio.fte.ui_producao import renderizar_view_producao_metas_fte
+from core.storage_nuvem import (
+    enviar_arquivo_para_nuvem,
+    garantir_arquivo_da_nuvem,
+    storage_nuvem_habilitado,
+)
 
 load_dotenv()
 
@@ -116,7 +122,41 @@ def _formatar_brl(valor: float) -> str:
     return f"R$ {texto}"
 
 
-def _recarregar_resumo_banco(caminho_banco: Path) -> None:
+def _restaurar_da_nuvem_se_preciso(
+    caminho_banco: Path,
+    caminho_config: Path | None = None,
+) -> None:
+    """Restaura banco DuckDB e config do Supabase Storage quando ausentes no disco local."""
+    if not storage_nuvem_habilitado():
+        return
+    if not caminho_banco.exists():
+        try:
+            with st.spinner(f"☁️ Restaurando {caminho_banco.name} da nuvem..."):
+                garantir_arquivo_da_nuvem(caminho_banco)
+        except Exception as exc:
+            st.warning(f"Não foi possível restaurar `{caminho_banco.name}` da nuvem: {exc}")
+    if caminho_config is not None and not caminho_config.exists():
+        try:
+            garantir_arquivo_da_nuvem(caminho_config)
+        except Exception:
+            pass
+
+
+def _sincronizar_com_nuvem_se_ativo(caminho_arquivo: Path) -> None:
+    """Envia backup compactado do arquivo para o Supabase Storage quando habilitado."""
+    if not storage_nuvem_habilitado() or not caminho_arquivo.exists():
+        return
+    try:
+        enviar_arquivo_para_nuvem(caminho_arquivo)
+    except Exception as exc:
+        st.warning(f"Salvo localmente, mas houve falha ao sincronizar `{caminho_arquivo.name}` com a nuvem: {exc}")
+
+
+def _recarregar_resumo_banco(
+    caminho_banco: Path,
+    *,
+    sincronizar_nuvem: bool = False,
+) -> None:
     """Garante migrations pendentes e atualiza resumo, metadados e pendências do banco na sessão."""
     st.session_state["exportacao_pronta"] = None
     if banco_existe_e_valido(caminho_banco):
@@ -125,6 +165,8 @@ def _recarregar_resumo_banco(caminho_banco: Path) -> None:
         st.session_state["metadados_banco"] = obter_metadados_banco(caminho_banco)
         st.session_state["pendencias_banco"] = consultar_pendencias_cadastro_banco(caminho_banco)
         st.session_state["banco_ativo"] = str(caminho_banco)
+        if sincronizar_nuvem:
+            _sincronizar_com_nuvem_se_ativo(caminho_banco)
     else:
         st.session_state["resumo_banco"] = None
         st.session_state["metadados_banco"] = None
@@ -132,12 +174,18 @@ def _recarregar_resumo_banco(caminho_banco: Path) -> None:
         st.session_state["banco_ativo"] = None
 
 
-def _recarregar_resumo_banco_fte(caminho_banco: Path) -> None:
+def _recarregar_resumo_banco_fte(
+    caminho_banco: Path,
+    *,
+    sincronizar_nuvem: bool = False,
+) -> None:
     """Atualiza resumo e status do banco isolado FTE & Recadastro na sessão."""
     st.session_state["exportacao_fte_pronta"] = None
     if banco_fte_existe_e_valido(caminho_banco):
         st.session_state["resumo_banco_fte"] = resumo_banco_fte(caminho_banco)
         st.session_state["banco_fte_ativo"] = str(caminho_banco)
+        if sincronizar_nuvem:
+            _sincronizar_com_nuvem_se_ativo(caminho_banco)
     else:
         st.session_state["resumo_banco_fte"] = None
         st.session_state["banco_fte_ativo"] = None
@@ -182,6 +230,7 @@ def _selecionar_contrato(contrato_id: str | None) -> None:
 
     perfil = obter_contrato(contrato_id)
     st.session_state["contrato_ativo"] = perfil.id
+    _restaurar_da_nuvem_se_preciso(perfil.caminho_banco, perfil.caminho_config)
     if perfil.id == CONTRATO_FTE:
         if not banco_fte_existe_e_valido(perfil.caminho_banco):
             inicializar_banco_fte(perfil.caminho_banco, popular_agentes_padrao=True)
@@ -227,6 +276,7 @@ def _inicializar_estado() -> None:
         if "exportacao_pronta" not in st.session_state:
             st.session_state["exportacao_pronta"] = None
         if "banco_inicializado" not in st.session_state:
+            _restaurar_da_nuvem_se_preciso(BANCO_PADRAO_PATH, CONFIG_PADRAO_PATH)
             if not banco_existe_e_valido(BANCO_PADRAO_PATH):
                 inicializar_banco_corte(BANCO_PADRAO_PATH, popular_cadastros_padrao=True)
             _recarregar_resumo_banco(BANCO_PADRAO_PATH)
@@ -248,6 +298,7 @@ def _inicializar_estado() -> None:
         if "exportacao_fte_pronta" not in st.session_state:
             st.session_state["exportacao_fte_pronta"] = None
         if "resumo_banco_fte" not in st.session_state:
+            _restaurar_da_nuvem_se_preciso(BANCO_FTE_PADRAO_PATH, CONFIG_FTE_PADRAO_PATH)
             if not banco_fte_existe_e_valido(BANCO_FTE_PADRAO_PATH):
                 inicializar_banco_fte(BANCO_FTE_PADRAO_PATH, popular_agentes_padrao=True)
             _recarregar_resumo_banco_fte(BANCO_FTE_PADRAO_PATH)
@@ -284,6 +335,10 @@ def _renderizar_tela_selecao_contrato() -> None:
     st.divider()
 
     perfis = listar_contratos()
+    if storage_nuvem_habilitado() and not st.session_state.get("_nuvem_boot_verificado"):
+        for perfil in perfis:
+            _restaurar_da_nuvem_se_preciso(perfil.caminho_banco, perfil.caminho_config)
+        st.session_state["_nuvem_boot_verificado"] = True
     colunas = st.columns(len(perfis))
 
     for col, perfil in zip(colunas, perfis):
@@ -750,6 +805,24 @@ def _renderizar_aba_banco(
 ) -> None:
     banco_pronto = caminho_banco is not None and resumo is not None
 
+    if storage_nuvem_habilitado():
+        col_n1, col_n2 = st.columns([3, 1])
+        with col_n1:
+            st.info("☁️ **Persistência em nuvem (Supabase Storage) ativa** — alterações são salvas automaticamente.")
+        with col_n2:
+            if st.button("☁️ Salvar backup agora", width="stretch", disabled=not banco_pronto):
+                with st.spinner("Enviando backup para o Supabase Storage..."):
+                    try:
+                        res_up = enviar_arquivo_para_nuvem(BANCO_PADRAO_PATH)
+                        if CONFIG_PADRAO_PATH.exists():
+                            enviar_arquivo_para_nuvem(CONFIG_PADRAO_PATH)
+                    except Exception as exc:
+                        st.error(f"Erro no backup em nuvem: {exc}")
+                    else:
+                        st.success(
+                            f"Backup salvo ({res_up['tamanho_comprimido_mb']} MB em {res_up['duracao_segundos']}s)!"
+                        )
+
     if banco_pronto and metadados is not None:
         st.success(
             f"Base ativa • Origem: `{metadados['arquivo_origem']}` • "
@@ -801,7 +874,7 @@ def _renderizar_aba_banco(
                         except Exception as exc:
                             st.error(f"Erro ao carregar ciclo: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"Ciclo(s) {info['ciclos_carregados']} carregado(s) em "
@@ -854,7 +927,7 @@ def _renderizar_aba_banco(
                         except Exception as exc:
                             st.error(f"Erro ao atualizar equipes: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"{info['total_equipes']} equipes atualizadas em {info['duracao_segundos']}s!"
@@ -921,7 +994,7 @@ def _renderizar_aba_banco(
                         except Exception as exc:
                             st.error(f"Erro ao recarregar base: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"Base recarregada em **{info['duracao_segundos']}s** "
@@ -1079,6 +1152,7 @@ def _renderizar_aba_metas() -> None:
         nova_config["metas"] = {"Moto": int(meta_moto), "Carro": int(meta_carro)}
         nova_config["modo_contagem_os"] = modo_escolhido
         st.session_state["config"] = salvar_config(nova_config)
+        _sincronizar_com_nuvem_se_ativo(CONFIG_PADRAO_PATH)
         st.session_state["exportacao_pronta"] = None
         _resetar_contexto_ia()
         st.success("Metas e regras salvas com sucesso!")
@@ -1150,7 +1224,7 @@ def _renderizar_aba_precos_e_veiculos(
                     for idx_row, linha in df_sv_edit.iterrows()
                 ]
                 qtd_upd = atualizar_valores_servicos_banco(registros_upd, caminho_banco=caminho_banco)
-                _recarregar_resumo_banco(caminho_banco)
+                _recarregar_resumo_banco(caminho_banco, sincronizar_nuvem=True)
                 _resetar_contexto_ia()
                 st.success(f"{qtd_upd} serviço(s) atualizados com sucesso!")
 
@@ -1299,7 +1373,8 @@ def _renderizar_aba_precos_e_veiculos(
                 nova_config = dict(st.session_state["config"])
                 nova_config["mapa_veiculos"] = novo_mapa_fallback
                 st.session_state["config"] = salvar_config(nova_config)
-                _recarregar_resumo_banco(caminho_banco)
+                _sincronizar_com_nuvem_se_ativo(CONFIG_PADRAO_PATH)
+                _recarregar_resumo_banco(caminho_banco, sincronizar_nuvem=True)
                 _resetar_contexto_ia()
                 st.success(f"**{total_atualizadas}** equipe(s) atualizada(s) com sucesso!")
                 st.rerun()
@@ -1362,7 +1437,6 @@ def _renderizar_view_painel() -> None:
         "⬇️ Exportação",
         "🎯 Metas & Regras",
         "💰 Preços & Veículos",
-        "🔄 Sincronização & API",
     ]
     if _eh_modo_dev():
         nomes_abas.append("🤖 Inteligência Artificial")
@@ -1376,15 +1450,8 @@ def _renderizar_view_painel() -> None:
         _renderizar_aba_metas()
     with abas[3]:
         _renderizar_aba_precos_e_veiculos(caminho_banco, resumo)
-    with abas[4]:
-        renderizar_aba_sync_api(
-            CONTRATO_CORTE,
-            BANCO_PADRAO_PATH,
-            BANCO_FTE_PADRAO_PATH,
-            on_banco_atualizado=lambda: _recarregar_resumo_banco(BANCO_PADRAO_PATH),
-        )
     if _eh_modo_dev():
-        with abas[5]:
+        with abas[4]:
             _renderizar_aba_ia()
 
 
@@ -1408,11 +1475,12 @@ def main() -> None:
         caminho_fte = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
 
         def _ao_atualizar_fte(caminho_atualizado: Path) -> None:
-            _recarregar_resumo_banco_fte(caminho_atualizado)
+            _recarregar_resumo_banco_fte(caminho_atualizado, sincronizar_nuvem=True)
             _resetar_contexto_ia()
 
         def _ao_atualizar_config_fte(nova_cfg: dict[str, Any]) -> None:
             st.session_state["config_fte"] = nova_cfg
+            _sincronizar_com_nuvem_se_ativo(CONFIG_FTE_PADRAO_PATH)
             _resetar_contexto_ia()
 
         if view_ativa == VIEW_CHAT:
@@ -1459,14 +1527,6 @@ def main() -> None:
                 config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
                 on_banco_atualizado=_ao_atualizar_fte,
                 renderizar_aba_ia_cb=_renderizar_aba_ia if _eh_modo_dev() else None,
-                renderizar_aba_sync_api_cb=(
-                    lambda: renderizar_aba_sync_api(
-                        CONTRATO_FTE,
-                        BANCO_PADRAO_PATH,
-                        caminho_fte,
-                        on_banco_atualizado=lambda: _ao_atualizar_fte(caminho_fte),
-                    )
-                ),
                 modo_dev=_eh_modo_dev(),
             )
         return
@@ -1483,7 +1543,7 @@ def main() -> None:
             pendencias=st.session_state["pendencias_banco"],
             config_atual=st.session_state["config"],
             on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
-            on_banco_atualizado=_recarregar_resumo_banco,
+            on_banco_atualizado=lambda cam: _recarregar_resumo_banco(cam, sincronizar_nuvem=True),
             on_resetar_ia=_resetar_contexto_ia,
         )
     elif view_ativa == VIEW_MAPA:
