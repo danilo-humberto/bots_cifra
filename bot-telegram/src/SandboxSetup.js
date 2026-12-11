@@ -63,7 +63,8 @@ const SANDBOX_HEADERS = {
     'AgendadoParaISO',
     'Mensagem',
     'Status',
-    'CriadoEmISO'
+    'CriadoEmISO',
+    'PayloadJSON'
   ]
 };
 

@@ -123,13 +123,27 @@ function _tratarMensagem(message) {
         '• 📷 <b>Foto</b> da etiqueta de tombamento\n' +
         '• 🎤 <b>Audio</b> ditando o tombamento ou IMEI\n' +
         '• ⌨️ <b>Texto</b> com o tombamento (ex: <code>CMG56 - 0001</code>) ou IMEI\n\n' +
-        'Comandos: /cancelar | /meu_id'
+        'Comandos: /lembretes | /cancelar | /meu_id'
     );
     return;
   }
 
   if (texto === '/meu_id') {
     enviarMensagem(chatId, '🆔 Seu ID do Telegram: <code>' + escaparHtml(userId) + '</code>');
+    return;
+  }
+
+  if (texto === '/lembretes') {
+    const pendentes = listarLembretesPendentesUsuario(userId);
+    if (!pendentes.length) {
+      enviarMensagem(chatId, '📭 Voce nao possui lembretes pendentes no momento.');
+      return;
+    }
+
+    const linhas = pendentes.map(function (item, idx) {
+      return (idx + 1) + '. <b>' + escaparHtml(item.dataFormatada) + '</b> — ' + escaparHtml(item.mensagem);
+    });
+    enviarMensagem(chatId, '⏰ <b>Seus lembretes pendentes:</b>\n\n' + linhas.join('\n\n'));
     return;
   }
 
@@ -291,6 +305,20 @@ function _tratarCallback(callbackQuery) {
     return;
   }
 
+  // Callbacks de lembretes (lmb:) funcionam mesmo depois de a sessao original expirar
+  if (data.indexOf('lmb:') === 0) {
+    try {
+      tratarCallbackLembrete(chatId, userId, messageId, data);
+    } catch (erro) {
+      Logger.log('Erro ao tratar callback de lembrete (' + data + '): ' + erro.message + '\n' + erro.stack);
+      enviarMensagem(
+        chatId,
+        '⚠️ Deu um aperreio ao processar o lembrete:\n<code>' + escaparHtml(erro.message) + '</code>'
+      );
+    }
+    return;
+  }
+
   const sessao = _obterSessao(userId);
   if (!sessao || !sessao.aparelho) {
     enviarMensagem(chatId, '⏳ Sessao expirada. Envie novamente a foto, audio ou codigo do aparelho.');
@@ -319,13 +347,15 @@ function _tratarCallback(callbackQuery) {
       return;
     }
 
-    // Gancho para Etapa 3 (Troca de Dono)
+    // Roteamento do Fluxo da Etapa 3 (Troca de Dono)
     if (data === 'fluxo:troca_dono') {
-      enviarMensagem(
-        chatId,
-        '🚧 O fluxo de <b>Troca de Dono</b> sera ativado na Etapa 3.\n' +
-          'Os fluxos de <b>Desligamento</b> e <b>Entrega de Estoque</b> ja estao 100% operacionais!'
-      );
+      iniciarFluxoTrocaDono(chatId, userId, messageId, sessao);
+      return;
+    }
+
+    if (data.indexOf('trc:') === 0) {
+      tratarCallbackTrocaDono(chatId, userId, messageId, data, sessao);
+      return;
     }
   } catch (erro) {
     Logger.log('Erro ao tratar callback (' + data + '): ' + erro.message + '\n' + erro.stack);

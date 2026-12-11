@@ -680,27 +680,216 @@ function executarEntregaEstoque(aparelho, dadosFluxo) {
 }
 
 /**
+ * FLUXO 2 - TROCA DE DONO (execucao deterministica apos confirmacao explicita).
+ *
+ * 1. Re-localiza o aparelho na regional do Dono Atual e o Destinatario na regional dele (fail-fast).
+ * 2. Planilha da localidade do Dono Atual: apaga APENAS os 5 campos do aparelho
+ *    (Equipamento, Modelo, IMEI, IMEI 2, Tombamento), mantendo os dados do funcionario.
+ *    (Executado antes de eventual insertRowAfter para nunca deslocar indices quando
+ *    Dono Atual e Destinatario estiverem na mesma planilha regional.)
+ * 3. Planilha da localidade do Destinatario:
+ *    - Se nao tinha aparelho: preenche os 5 campos do aparelho na linha existente dele.
+ *    - Se ja tinha aparelho: cria uma nova linha imediatamente abaixo copiando os campos
+ *      cadastrais (Contrato, Funcao, Regiao, Gerencia, Nome, CPF, Telefone) e preenchendo
+ *      os 5 campos do aparelho transferido.
+ * 4. BASE_REAL > Movimentacoes: registra 2 linhas na ordem:
+ *    - 1a: saida/devolucao referente ao Dono Atual
+ *    - 2a: entrega referente ao Destinatario
+ *    (Em ambas, "Onde esta o equipamento" recebe o valor da coluna Gerencia.)
+ *
+ * @param {Object} aparelho Resultado do Passo 0 (origem === 'DASH')
+ * @param {Object} dadosFluxo { destinatario, motivo }
+ * @returns {Object} Resumo da execucao
+ */
+function executarTrocaDeDono(aparelho, dadosFluxo) {
+  const d = aparelho.dados;
+  const dest = dadosFluxo.destinatario;
+
+  if (!d || !d.localidade) {
+    throw new Error('Localidade do dono atual nao informada no DASH.');
+  }
+  if (!dest || !dest.localidade || !dest.nome) {
+    throw new Error('Dados do destinatario incompletos para troca de dono.');
+  }
+
+  const mesmoFuncionario =
+    normalizarTexto(d.nome) === normalizarTexto(dest.nome) &&
+    normalizarTexto(d.gerencia || '') === normalizarTexto(dest.gerencia || '') &&
+    normalizarTexto(d.localidade) === normalizarTexto(dest.localidade);
+
+  if (mesmoFuncionario) {
+    throw new Error('O destinatario escolhido ja e o dono atual deste aparelho.');
+  }
+
+  // 1. Validacao previa (fail-fast) na regional do Dono Atual
+  const abaRegDono = _abrirAbaRegional(d.localidade);
+  const valoresDono = abaRegDono.getDataRange().getValues();
+  if (valoresDono.length < 2) {
+    throw new Error('Planilha regional "' + d.localidade + '" esta vazia.');
+  }
+
+  const mapaDono = mapearCabecalhos(valoresDono[0]);
+  const idxDono = _localizarIndiceLinhaAparelho(valoresDono, mapaDono, d);
+  if (idxDono === -1) {
+    throw new Error(
+      'Aparelho nao encontrado na planilha regional "' + d.localidade + '". Nenhuma planilha foi alterada.'
+    );
+  }
+
+  const colEquipDono = encontrarIndiceColuna(mapaDono, ['Equipamento']);
+  const colModeloDono = encontrarIndiceColuna(mapaDono, ['Modelo']);
+  const colImeiDono = encontrarIndiceColuna(mapaDono, ['IMEI', 'Imei/Serie', 'IMEI 1']);
+  const colImei2Dono = encontrarIndiceColuna(mapaDono, ['IMEI 2', 'Imei 2', 'IMEI2']);
+  const colTomboDono = encontrarIndiceColuna(mapaDono, ['Tombamento', 'Tombo/Registro', 'Tombo']);
+
+  if (colTomboDono === -1 && colImeiDono === -1) {
+    throw new Error('Colunas do aparelho nao encontradas na planilha regional "' + d.localidade + '".');
+  }
+
+  // 2. Validacao previa (fail-fast) na regional do Destinatario
+  const mesmaLocalidade = normalizarTexto(d.localidade) === normalizarTexto(dest.localidade);
+  const abaRegDest = mesmaLocalidade ? abaRegDono : _abrirAbaRegional(dest.localidade);
+  const valoresDest = mesmaLocalidade ? valoresDono : abaRegDest.getDataRange().getValues();
+
+  if (valoresDest.length < 2) {
+    throw new Error('Planilha regional "' + dest.localidade + '" esta vazia.');
+  }
+
+  const mapaDest = mesmaLocalidade ? mapaDono : mapearCabecalhos(valoresDest[0]);
+  const statusDest = _localizarFuncionarioNaMatriz(valoresDest, mapaDest, dest);
+
+  if (!statusDest.encontrado) {
+    throw new Error(
+      'Funcionario "' + dest.nome + '" nao encontrado na planilha regional "' + dest.localidade + '".'
+    );
+  }
+
+  if (mesmaLocalidade && statusDest.rowIndex === idxDono + 1) {
+    throw new Error('A linha do destinatario coincide com a linha atual do aparelho.');
+  }
+
+  const colEquipDest = encontrarIndiceColuna(mapaDest, ['Equipamento']);
+  const colModeloDest = encontrarIndiceColuna(mapaDest, ['Modelo']);
+  const colImeiDest = encontrarIndiceColuna(mapaDest, ['IMEI', 'Imei/Serie', 'IMEI 1']);
+  const colImei2Dest = encontrarIndiceColuna(mapaDest, ['IMEI 2', 'Imei 2', 'IMEI2']);
+  const colTomboDest = encontrarIndiceColuna(mapaDest, ['Tombamento', 'Tombo/Registro', 'Tombo']);
+
+  if (colTomboDest === -1) {
+    throw new Error('Coluna "Tombamento" nao encontrada na planilha regional "' + dest.localidade + '".');
+  }
+
+  // 3. Limpar APENAS os campos do aparelho na planilha do Dono Atual
+  //    (Nao altera indices de linhas, mantendo statusDest.rowIndex valido mesmo na mesma aba)
+  const rowIndexDono = idxDono + 1;
+  if (colEquipDono !== -1) abaRegDono.getRange(rowIndexDono, colEquipDono + 1).clearContent();
+  if (colModeloDono !== -1) abaRegDono.getRange(rowIndexDono, colModeloDono + 1).clearContent();
+  if (colImeiDono !== -1) abaRegDono.getRange(rowIndexDono, colImeiDono + 1).clearContent();
+  if (colImei2Dono !== -1) abaRegDono.getRange(rowIndexDono, colImei2Dono + 1).clearContent();
+  if (colTomboDono !== -1) abaRegDono.getRange(rowIndexDono, colTomboDono + 1).clearContent();
+
+  // 4. Atualizar planilha da localidade do Destinatario
+  const rowIndexDest = statusDest.rowIndex;
+
+  if (!statusDest.jaPossuiAparelho) {
+    if (colEquipDest !== -1) abaRegDest.getRange(rowIndexDest, colEquipDest + 1).setValue(d.equipamento || '');
+    if (colModeloDest !== -1) abaRegDest.getRange(rowIndexDest, colModeloDest + 1).setValue(d.modelo || '');
+    if (colImeiDest !== -1) abaRegDest.getRange(rowIndexDest, colImeiDest + 1).setValue(d.imei || '');
+    if (colImei2Dest !== -1) abaRegDest.getRange(rowIndexDest, colImei2Dest + 1).setValue(d.imei2 || '');
+    abaRegDest.getRange(rowIndexDest, colTomboDest + 1).setValue(d.tombamento || '');
+  } else {
+    // Cria nova linha logo abaixo copiando os campos cadastrais e preenchendo o aparelho transferido
+    const linhaOriginalDest = valoresDest[statusDest.arrayIndex];
+    const novaLinhaDest = montarLinhaPorCabecalhos(valoresDest[0], [
+      { aliases: ['Contrato'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Contrato']) },
+      { aliases: ['Função', 'Funcao'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Função', 'Funcao']) },
+      { aliases: ['Região', 'Regiao'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Região', 'Regiao']) },
+      { aliases: ['Gerência', 'Gerencia'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Gerência', 'Gerencia']) },
+      { aliases: ['Nome', 'Funcionário', 'Funcionario'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Nome', 'Funcionário', 'Funcionario']) },
+      { aliases: ['CPF'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['CPF']) },
+      { aliases: ['Telefone'], valor: obterValorColuna(linhaOriginalDest, mapaDest, ['Telefone']) },
+      { aliases: ['Equipamento'], valor: d.equipamento || '' },
+      { aliases: ['Modelo'], valor: d.modelo || '' },
+      { aliases: ['IMEI', 'Imei/Serie', 'IMEI 1'], valor: d.imei || '' },
+      { aliases: ['IMEI 2', 'Imei 2', 'IMEI2'], valor: d.imei2 || '' },
+      { aliases: ['Tombamento', 'Tombo/Registro', 'Tombo'], valor: d.tombamento || '' }
+    ]);
+
+    abaRegDest.insertRowAfter(rowIndexDest);
+    abaRegDest.getRange(rowIndexDest + 1, 1, 1, novaLinhaDest.length).setValues([novaLinhaDest]);
+  }
+
+  // 5. Registrar 2 linhas em BASE_REAL > Movimentacoes (na ordem: Dono Atual -> Destinatario)
+  const dataMov = _formatarDataHoje();
+  const motivoSaida = dadosFluxo.motivoSaida || dadosFluxo.motivo || '';
+  const motivoEntrega = dadosFluxo.motivoEntrega || dadosFluxo.motivo || '';
+
+  registrarMovimentacao({
+    modelo: d.modelo,
+    imei: d.imei,
+    imei2: d.imei2,
+    tombamento: d.tombamento,
+    motivo: motivoSaida,
+    funcionario: d.nome,
+    gerencia: d.gerencia,
+    ondeEsta: d.gerencia || d.localidade,
+    data: dataMov
+  });
+
+  registrarMovimentacao({
+    modelo: d.modelo,
+    imei: d.imei,
+    imei2: d.imei2,
+    tombamento: d.tombamento,
+    motivo: motivoEntrega,
+    funcionario: dest.nome,
+    gerencia: dest.gerencia,
+    ondeEsta: dest.gerencia || dest.localidade,
+    data: dataMov
+  });
+
+  return {
+    duplicouLinha: statusDest.jaPossuiAparelho,
+    aparelhoAntigoDest: statusDest.aparelhoAtual,
+    localidadeDono: d.localidade,
+    localidadeDestinatario: dest.localidade
+  };
+}
+
+/**
  * Grava um lembrete na aba oculta _Bot_Lembretes de BASE_REAL.
+ * Se a aba ja existir sem a coluna PayloadJSON (criada antes da atualizacao),
+ * adiciona a coluna automaticamente no cabecalho sem perder dados.
+ *
  * @param {number|string} chatId
  * @param {number|string} userId
  * @param {Date} agendadoParaDate
  * @param {string} mensagem
+ * @param {Object=} payloadObj Contexto leve (sem CPF/Telefone) para retomar o fluxo com 1 clique
  * @returns {string} ID gerado para o lembrete
  */
-function registrarLembrete(chatId, userId, agendadoParaDate, mensagem) {
+function registrarLembrete(chatId, userId, agendadoParaDate, mensagem, payloadObj) {
   const ssBase = SpreadsheetApp.openById(getRequiredProperty('SHEET_ID_BASE_REAL'));
   var aba = ssBase.getSheetByName(CONFIG.ABAS.LEMBRETES);
 
   if (!aba) {
     aba = ssBase.insertSheet(CONFIG.ABAS.LEMBRETES);
-    aba.getRange(1, 1, 1, 7).setValues([
-      ['ID', 'ChatId', 'UserId', 'AgendadoParaISO', 'Mensagem', 'Status', 'CriadoEmISO']
+    aba.getRange(1, 1, 1, 8).setValues([
+      ['ID', 'ChatId', 'UserId', 'AgendadoParaISO', 'Mensagem', 'Status', 'CriadoEmISO', 'PayloadJSON']
     ]);
     aba.hideSheet();
   }
 
-  const cabecalho = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0];
+  var cabecalho = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0];
+  var mapa = mapearCabecalhos(cabecalho);
+
+  // Garante a coluna PayloadJSON em planilhas criadas antes dessa atualizacao
+  if (encontrarIndiceColuna(mapa, ['PayloadJSON', 'Payload']) === -1) {
+    aba.getRange(1, cabecalho.length + 1).setValue('PayloadJSON');
+    cabecalho = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0];
+  }
+
   const id = 'LMB-' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMddHHmmss') + '-' + Math.floor(Math.random() * 1000);
+  const payloadStr = payloadObj ? JSON.stringify(payloadObj) : '';
 
   const novaLinha = montarLinhaPorCabecalhos(cabecalho, [
     { aliases: ['ID'], valor: id },
@@ -709,7 +898,8 @@ function registrarLembrete(chatId, userId, agendadoParaDate, mensagem) {
     { aliases: ['AgendadoParaISO'], valor: agendadoParaDate.toISOString() },
     { aliases: ['Mensagem'], valor: mensagem },
     { aliases: ['Status'], valor: 'PENDENTE' },
-    { aliases: ['CriadoEmISO'], valor: new Date().toISOString() }
+    { aliases: ['CriadoEmISO'], valor: new Date().toISOString() },
+    { aliases: ['PayloadJSON', 'Payload'], valor: payloadStr }
   ]);
 
   aba.appendRow(novaLinha);
