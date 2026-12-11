@@ -125,18 +125,18 @@ Colunas envolvidas nas operações:
 3. Busca no `DASH` e exibe botões de desambiguação (`Nome - Gerência - Localidade`) para o técnico selecionar o funcionário exato.
 4. Verifica na planilha da localidade do **Destinatário** se ele já possui um aparelho atrelado:
    - **Se já possuir aparelho:** informa ao TI e exibe opções:
-     - `[Verificar mais tarde]` -> Pergunta data/horário desejado, agenda o lembrete automático no Telegram e encerra o fluxo **sem alterar as planilhas**.
+     - `[Verificar mais tarde]` -> Pergunta data/horário desejado, agenda o lembrete automático no Telegram (com botão **`▶️ Retomar Troca de Dono`** para continuar de onde parou quando disparar) e encerra o fluxo **sem alterar as planilhas**.
      - `[Continuar mesmo assim]` -> Prossegue para o passo 5.
-5. Solicita o `Motivo` e exibe **Resumo de Confirmação**.
+5. Solicita separadamente o **`Motivo da saída/devolução`** (Dono Atual) e o **`Motivo da entrega`** (Destinatário), e exibe **Resumo de Confirmação**.
 6. **Ações nas planilhas após confirmação:**
    - **Planilha da localidade do Destinatário:**
      - Se **já tinha aparelho**: cria uma nova linha imediatamente abaixo da linha dele copiando `Contrato`, `Função`, `Região`, `Gerência`, `Nome`, `CPF`, `Telefone` e preenchendo `Equipamento`, `Modelo`, `IMEI`, `IMEI 2`, `Tombamento` do aparelho transferido.
      - Se **não tinha aparelho**: preenche `Equipamento`, `Modelo`, `IMEI`, `IMEI 2`, `Tombamento` diretamente na linha existente dele.
    - **Planilha da localidade do Dono Atual:** apaga **apenas** os campos do aparelho (`Equipamento`, `Modelo`, `IMEI`, `IMEI 2`, `Tombamento`), mantendo os dados do funcionário.
    - **`BASE_REAL > Movimentações`:** registra **2 linhas** na ordem:
-     1. Saída/devolução referente ao **Dono Atual**.
-     2. Entrega referente ao **Destinatário**.
-     *(Em ambas, `Onde está o equipamento` recebe o valor da coluna `Gerência` e `Motivo` recebe o motivo informado).*
+     1. Saída/devolução referente ao **Dono Atual** (com o `Motivo da saída/devolução`).
+     2. Entrega referente ao **Destinatário** (com o `Motivo da entrega`).
+     *(Em ambas, `Onde está o equipamento` recebe o valor da coluna `Gerência`).*
 
 ---
 
@@ -168,8 +168,8 @@ Colunas envolvidas nas operações:
 
 - [x] **Etapa 1 — Fundação:** Criar bot no `@BotFather`, gerar chave da Gemini API, estruturar projeto Google Apps Script (preferencialmente versionado localmente com `clasp` ou modularizado em `.gs`), configurar whitelist dos 3 técnicos, idempotência, integração Gemini (foto/áudio) e consulta automática no `DASH` e `Estoque`.
 - [x] **Etapa 2 — Fluxos 1 e 3:** Implementar **Desligamento** e **Saída de Estoque** com confirmação na tela e validação em planilhas de teste.
-- [ ] **Etapa 3 — Fluxo 2 e Lembretes:** Implementar **Troca de Dono**, desambiguação de funcionários e sistema de **Lembretes Agendados** (aba de fila + Time-driven Trigger no Apps Script).
+- [x] **Etapa 3 — Fluxo 2 e Lembretes:** Implementar **Troca de Dono**, desambiguação de funcionários e sistema de **Lembretes Agendados** (aba de fila + Time-driven Trigger no Apps Script).
 - [ ] **Etapa 4 — Homologação e Virada:** Testes em campo com os 3 técnicos nas planilhas de cópia, ajustes finos de cabeçalhos reais e virada dos IDs para as planilhas oficiais.
 
 ### Próximo Passo Imediato
-Confirmar os nomes exatos dos cabeçalhos reais das planilhas (`DASH`, `BASE_REAL` e regionais) ou gerar um conjunto de planilhas de teste (Sandbox) para iniciar a **Etapa 1**.
+Subir o código via `clasp push`, executar `configurarTriggerLembretes()` no Apps Script, validar os 3 fluxos + lembretes no ambiente Sandbox com a equipe e iniciar a **Etapa 4 — Homologação e Virada**.
