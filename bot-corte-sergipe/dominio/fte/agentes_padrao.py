@@ -1,4 +1,4 @@
-"""Lista oficial de agentes padrão do contrato FTE & Recadastro.
+"""Lista oficial de agentes padrão do contrato FTE.
 
 Extraída fielmente do `PAINEL FTE - ATUALIZADO METRO.html` (`listaAgentesPadrao`):
 - 108 agentes oficiais

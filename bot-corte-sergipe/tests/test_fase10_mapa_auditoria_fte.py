@@ -1,4 +1,4 @@
-"""Testes automatizados da Fase 10 — Mapa de Atuação, Rota do Dia, Auditoria & Monitoramento Tempo Real (FTE & Recadastro — LGPD-Safe)."""
+"""Testes automatizados da Fase 10 — Mapa de Atuação, Rota do Dia, Auditoria & Monitoramento Tempo Real (FTE — LGPD-Safe)."""
 
 from __future__ import annotations
 

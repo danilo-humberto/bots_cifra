@@ -337,7 +337,7 @@ def montar_dados_resumo_executivo_corte(
 
 
 # -----------------------------------------------------------------------------
-# 2. Montagem de Dados Executivos — FTE & Recadastro
+# 2. Montagem de Dados Executivos — FTE
 # -----------------------------------------------------------------------------
 def montar_dados_resumo_executivo_fte(
     caminho_banco: Path | str,
@@ -361,11 +361,11 @@ def montar_dados_resumo_executivo_fte(
         return {
             "encontrado": False,
             "contrato_id": CONTRATO_FTE,
-            "contrato_nome": "FTE & Recadastro",
-            "titulo": "Resumo Executivo de Fechamento — FTE & Recadastro",
+            "contrato_nome": "FTE",
+            "titulo": "Resumo Executivo de Fechamento — FTE",
             "periodo_label": "Base vazia",
             "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
-            "erro": "Nenhuma visita carregada na base do contrato FTE & Recadastro.",
+            "erro": "Nenhuma visita carregada na base do contrato FTE.",
         }
 
     painel = consultar_painel_producao_fte(
@@ -456,8 +456,8 @@ def montar_dados_resumo_executivo_fte(
     return {
         "encontrado": True,
         "contrato_id": CONTRATO_FTE,
-        "contrato_nome": "FTE & Recadastro",
-        "titulo": f"Resumo Executivo de Fechamento — FTE & Recadastro ({periodo_label})",
+        "contrato_nome": "FTE",
+        "titulo": f"Resumo Executivo de Fechamento — FTE ({periodo_label})",
         "periodo_label": periodo_label,
         "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "meta_por_agente": meta_eff,

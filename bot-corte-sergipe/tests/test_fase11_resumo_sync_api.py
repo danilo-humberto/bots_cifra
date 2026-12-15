@@ -265,7 +265,8 @@ def test_resumo_executivo_corte_e_fte_markdown_pdf_lgpd_safe(tmp_path: Path) -> 
     assert len(dados_f["avisos_capacidades"]) >= 2
 
     md_f = gerar_resumo_executivo_markdown(dados_f)
-    assert "FTE & Recadastro" in md_f
+    assert "Resumo Executivo de Fechamento — FTE" in md_f
+    assert "FTE & Recadastro" not in md_f
     assert "Faturamento (R$)" in md_f
 
     pdf_f = gerar_resumo_executivo_pdf(dados_f)

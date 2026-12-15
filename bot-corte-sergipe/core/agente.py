@@ -1015,7 +1015,7 @@ def _construir_executores(
 
 
 # -----------------------------------------------------------------------------
-# Contrato FTE & Recadastro — Prompt, Capacidades e Ferramentas Dedicadas
+# Contrato FTE — Prompt, Capacidades e Ferramentas Dedicadas
 # -----------------------------------------------------------------------------
 _MAPA_TEMAS_CAPACIDADE_FTE: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
@@ -1052,7 +1052,7 @@ _MAPA_TEMAS_CAPACIDADE_FTE: tuple[tuple[str, tuple[str, ...]], ...] = (
 def consultar_capacidades_contrato_fte(
     capacidade_ou_tema: str | None = None,
 ) -> dict[str, Any]:
-    """Informa de forma determinística quais métricas existem ou não existem na base FTE & Recadastro."""
+    """Informa de forma determinística quais métricas existem ou não existem na base FTE."""
     perfil = obter_contrato(CONTRATO_FTE)
     ausentes = descrever_capacidades_ausentes(perfil)
     tema = normalizar_nome_fte(capacidade_ou_tema or "").lower()
@@ -1077,7 +1077,7 @@ def consultar_capacidades_contrato_fte(
             "mensagem_amigavel": (
                 msg_ausente
                 if not disponivel
-                else f"O indicador '{capacidade_detectada}' está disponível na base FTE & Recadastro."
+                else f"O indicador '{capacidade_detectada}' está disponível na base FTE."
             ),
             "indicadores_disponiveis": list(perfil.metricas_disponiveis),
         }
@@ -1090,7 +1090,7 @@ def consultar_capacidades_contrato_fte(
     }
 
 
-SYSTEM_PROMPT_FTE: str = """Você é o assistente analítico operacional do contrato FTE & Recadastro (Se Liga) em Sergipe.
+SYSTEM_PROMPT_FTE: str = """Você é o assistente analítico operacional do contrato FTE em Sergipe.
 
 Regras obrigatórias de conduta:
 1. Responda sempre em português do Brasil, de forma clara, objetiva, amigável e bem organizada (use listas ou tabelas Markdown quando houver múltiplos itens).
@@ -1102,7 +1102,7 @@ Regras obrigatórias de conduta:
    - Quando existirem `agentes_fora_lista`, informe de forma transparente quantos registros vieram de agentes ainda não vinculados à lista oficial (`agentes_fte`).
 4. **Tratamento transparente e amigável de métricas que NÃO constam na base FTE:**
    - Esta base **NÃO possui** **Faturamento em R$** (nem CAPEX/OPEX/ticket médio), **Controle de SLA**, **Duração individual de atendimento / tempo de deslocamento**, **Tipo de Veículo (Moto / Carro)** nem coluna explícita de **Ciclo operacional**.
-   - SEMPRE que o usuário perguntar sobre qualquer um desses itens (Faturamento/R$, SLA, duração, deslocamento, Moto/Carro ou ciclo), acione `consultar_capacidades_contrato_fte` (se necessário) e **informe com clareza e cordialidade que essa informação não consta na base do contrato FTE & Recadastro**, sugerindo imediatamente os indicadores equivalentes disponíveis (ex.: Total de Visitas, Vendas / Se Liga - Recadastro, Taxa de Conversão %, Atingimento de Meta por Agente, Ritmo Horário/Diário via `DATAHORAFIM` e recortes por Data/Período ou Arquivo). Nunca invente valores financeiros ou de SLA.
+   - SEMPRE que o usuário perguntar sobre qualquer um desses itens (Faturamento/R$, SLA, duração, deslocamento, Moto/Carro ou ciclo), acione `consultar_capacidades_contrato_fte` (se necessário) e **informe com clareza e cordialidade que essa informação não consta na base do contrato FTE**, sugerindo imediatamente os indicadores equivalentes disponíveis (ex.: Total de Visitas, Vendas / Se Liga - Recadastro, Taxa de Conversão %, Atingimento de Meta por Agente, Ritmo Horário/Diário via `DATAHORAFIM` e recortes por Data/Período ou Arquivo). Nunca invente valores financeiros ou de SLA.
 5. **Hierarquia de ferramentas:**
    - Priorize as ferramentas determinísticas dedicadas (`obter_resumo_base_fte`, `listar_periodos_fte`, `contar_agentes_equipes_fte`, `consultar_producao_categorias_fte`, `consultar_detalhamento_campo_fte`, `avaliar_metas_fte`, `consultar_ritmo_fte`, `comparar_periodos_fte`, `consultar_ranking_fte`, `consultar_capacidades_contrato_fte` e `gerar_grafico_fte`).
    - Use `consultar_sql_analitico_fte` (ou `gerar_grafico_dinamico_fte` quando o usuário pedir gráfico livre/cruzado) para perguntas combinadas ad-hoc (ex.: conversão por município + fase, cruzamento `possui_hidrometro` × `matricula` × `sp_alvo_supressao`, evolução horária por regional, filtros múltiplos).
@@ -1123,7 +1123,7 @@ DECLARACOES_FERRAMENTAS_FTE: list[dict[str, Any]] = [
         "type": "function",
         "name": "obter_resumo_base_fte",
         "description": (
-            "Retorna visão executiva rápida da base FTE & Recadastro carregada: total de visitas, "
+            "Retorna visão executiva rápida da base FTE carregada: total de visitas, "
             "vendas, taxa de conversão %, contagem por classificação, datas disponíveis, agentes/equipes/regionais "
             "cadastrados, agentes fora da lista e cobertura GPS."
         ),
@@ -1312,7 +1312,7 @@ DECLARACOES_FERRAMENTAS_FTE: list[dict[str, Any]] = [
         "type": "function",
         "name": "consultar_capacidades_contrato_fte",
         "description": (
-            "Verifica quais métricas existem ou não constam na base FTE & Recadastro (ex.: Faturamento R$, "
+            "Verifica quais métricas existem ou não constam na base FTE (ex.: Faturamento R$, "
             "SLA, duração individual, Moto/Carro, ciclo explícito) e retorna resposta amigável com indicadores alternativos."
         ),
         "parameters": {
@@ -1330,7 +1330,7 @@ DECLARACOES_FERRAMENTAS_FTE: list[dict[str, Any]] = [
         "type": "function",
         "name": "gerar_grafico_fte",
         "description": (
-            "Gera um gráfico interativo Altair pronto do domínio FTE & Recadastro para exibição no chat."
+            "Gera um gráfico interativo Altair pronto do domínio FTE para exibição no chat."
         ),
         "parameters": {
             "type": "object",
@@ -1427,9 +1427,9 @@ def _construir_executores_fte(
     graficos_gerados: list[EspecificacaoGrafico],
     caminho_banco: Path | str | None = None,
 ) -> dict[str, Callable[..., dict[str, Any]]]:
-    """Cria o mapa de funções locais determinísticas do contrato FTE & Recadastro."""
+    """Cria o mapa de funções locais determinísticas do contrato FTE."""
     if caminho_banco is None:
-        raise ValueError("É obrigatório informar `caminho_banco` (DuckDB FTE) para o contrato FTE & Recadastro.")
+        raise ValueError("É obrigatório informar `caminho_banco` (DuckDB FTE) para o contrato FTE.")
 
     meta_padrao = int(config.get("meta_por_agente", META_AGENTE_FTE_PADRAO))
 

@@ -1,4 +1,4 @@
-"""Visão `⚙️ Painel & Configurações` dedicada ao contrato FTE & Recadastro.
+"""Visão `⚙️ Painel & Configurações` dedicada ao contrato FTE.
 
 Inclui:
 - Carga múltipla de arquivos CSV (`;` UTF-8 / ISO-8859-1) e Excel (`.xlsx`/`.xls`)
@@ -61,7 +61,7 @@ def _renderizar_aba_banco_fte(
 
     with col_up:
         with st.container(border=True):
-            st.markdown("#### 📥 Importar Relatórios de Recadastro")
+            st.markdown("#### 📥 Importar Relatórios FTE")
             arquivos_up = st.file_uploader(
                 "Selecione um ou vários arquivos (.csv, .xlsx, .xls)",
                 type=["csv", "xlsx", "xls", "xlsm"],
@@ -496,7 +496,7 @@ def _renderizar_aba_exportacao_fte(
             dados_bytes = exportar_consolidado_fte_lgpd_safe(caminho_banco, formato=fmt)
             st.session_state["exportacao_fte_pronta"] = {
                 "bytes": dados_bytes,
-                "nome_arquivo": f"fte_recadastro_consolidado.{fmt}",
+                "nome_arquivo": f"fte_consolidado.{fmt}",
                 "mime": (
                     "text/csv"
                     if fmt == "csv"
@@ -527,10 +527,10 @@ def renderizar_view_painel_fte(
     *,
     modo_dev: bool = False,
 ) -> None:
-    """Renderiza a visão `⚙️ Painel & Configurações` completa para FTE & Recadastro."""
+    """Renderiza a visão `⚙️ Painel & Configurações` completa para FTE."""
     destino = caminho_banco or BANCO_FTE_PADRAO_PATH
 
-    st.title("⚙️ Painel & Configurações — FTE & Recadastro")
+    st.title("⚙️ Painel & Configurações — FTE")
 
     if resumo is not None:
         k1, k2, k3, k4, k5 = st.columns(5)

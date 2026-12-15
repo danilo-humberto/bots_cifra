@@ -136,12 +136,12 @@ PERFIS_CONTRATOS: dict[str, PerfilContrato] = {
     ),
     CONTRATO_FTE: PerfilContrato(
         id=CONTRATO_FTE,
-        nome="FTE & Recadastro",
-        nome_curto="FTE & Recadastro",
+        nome="FTE",
+        nome_curto="FTE",
         icone="📋",
         cor_destaque="#10B981",
         descricao=(
-            "Acompanhamento das equipes de campo FTE / Se Liga & Recadastro "
+            "Acompanhamento das equipes de campo FTE "
             "(Sul, Norte e Metropolitana) com metas por agente, conversão de vendas, mapa e auditoria."
         ),
         subtitulo_sidebar="",
@@ -159,28 +159,28 @@ PERFIS_CONTRATOS: dict[str, PerfilContrato] = {
         ),
         mensagens_ausentes={
             "tem_faturamento": (
-                "A base do contrato **FTE & Recadastro** não contém valores financeiros ou "
+                "A base do contrato **FTE** não contém valores financeiros ou "
                 "colunas de **Faturamento (R$)**. Como indicadores equivalentes disponíveis, "
                 "utilize **Total de Visitas**, **Vendas (Se Liga - Recadastro)**, "
                 "**Taxa de Conversão (%)** e **Atingimento de Meta por Agente**."
             ),
             "tem_sla": (
-                "A base do contrato **FTE & Recadastro** não possui colunas de janela ou "
+                "A base do contrato **FTE** não possui colunas de janela ou "
                 "**Controle de SLA**. Você pode acompanhar a pontualidade e o ritmo de campo "
                 "pelo carimbo **DATAHORAFIM**, **Visitas por Hora/Dia** e **Intervalos entre Visitas**."
             ),
             "tem_duracao": (
-                "A base do contrato **FTE & Recadastro** não informa **Duração individual de "
+                "A base do contrato **FTE** não informa **Duração individual de "
                 "atendimento ou tempo de deslocamento** por visita. Como alternativa, analise "
                 "o **Ritmo Horário/Diário** e os intervalos entre registros consecutivos via **DATAHORAFIM**."
             ),
             "tem_veiculo": (
-                "No contrato **FTE & Recadastro** não há distinção por **Tipo de Veículo "
+                "No contrato **FTE** não há distinção por **Tipo de Veículo "
                 "(Moto / Carro)** — as metas são configuradas de forma **individual por agente** "
                 "(com meta proporcional automática por equipe e regional)."
             ),
             "tem_ciclo_explicito": (
-                "A base do contrato **FTE & Recadastro** não usa coluna explícita de **Ciclo "
+                "A base do contrato **FTE** não usa coluna explícita de **Ciclo "
                 "Operacional**. Os recortes temporais devem ser feitos por **Data / Período "
                 "(DATAHORAFIM)**, **Dia da Semana** ou **Arquivo de Carga**."
             ),

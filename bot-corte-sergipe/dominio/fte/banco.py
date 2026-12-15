@@ -1,4 +1,4 @@
-"""Motor de dados e ingestão isolado do contrato FTE & Recadastro (DuckDB).
+"""Motor de dados e ingestão isolado do contrato FTE (DuckDB).
 
 Responsabilidades:
 - Gerenciar o banco DuckDB isolado `producao_fte_recadastro.duckdb` via migration
@@ -853,7 +853,7 @@ def abrir_conexao_fte(
     caminho_banco: Path | str | None = None,
     read_only: bool = False,
 ) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Abre conexão DuckDB isolada para o banco FTE & Recadastro."""
+    """Abre conexão DuckDB isolada para o banco FTE."""
     destino = _resolver_caminho_banco_fte(caminho_banco)
     if not read_only:
         destino.parent.mkdir(parents=True, exist_ok=True)
@@ -1648,7 +1648,7 @@ def listar_agentes_fora_lista_fte(caminho_banco: Path | str | None = None) -> li
 
 
 def resumo_banco_fte(caminho_banco: Path | str | None = None) -> dict[str, Any]:
-    """Retorna visão executiva rápida do banco FTE & Recadastro para sidebar e painel."""
+    """Retorna visão executiva rápida do banco FTE para sidebar e painel."""
     destino = _resolver_caminho_banco_fte(caminho_banco)
     if not banco_fte_existe_e_valido(destino):
         return {
@@ -1800,7 +1800,7 @@ def exportar_consolidado_fte_lgpd_safe(
 
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="FTE_Recadastro_LGPD_Safe")
+        df.to_excel(writer, index=False, sheet_name="FTE_LGPD_Safe")
     return buffer.getvalue()
 
 
@@ -2088,7 +2088,7 @@ def _resolver_dimensao_fte(dimensao: str) -> str:
 
 
 def listar_periodos_fte(caminho_banco: Path | str | None = None) -> dict[str, Any]:
-    """Lista todas as datas, arquivos carregados e resumo diário da base FTE & Recadastro."""
+    """Lista todas as datas, arquivos carregados e resumo diário da base FTE."""
     destino = _resolver_caminho_banco_fte(caminho_banco)
     if not banco_fte_existe_e_valido(destino):
         return {
@@ -3647,7 +3647,7 @@ def consultar_painel_producao_fte(
     ocultar_zerados: bool = False,
     incluir_fora_lista_na_tabela: bool = True,
 ) -> dict[str, Any]:
-    """Consulta agregada 100% LGPD-safe para a visão `Produção & Metas` do FTE & Recadastro."""
+    """Consulta agregada 100% LGPD-safe para a visão `Produção & Metas` do FTE."""
     meta_eff = max(0, int(meta_por_agente))
     destino = _resolver_caminho_banco_fte(caminho_banco)
 

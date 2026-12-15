@@ -1,4 +1,4 @@
-"""Geração determinística de gráficos interativos (Altair / Vega-Lite) para FTE & Recadastro.
+"""Geração determinística de gráficos interativos (Altair / Vega-Lite) para FTE.
 
 Princípios:
 - Todos os dados plotados vêm exclusivamente de consultas determinísticas em `banco_fte.py`

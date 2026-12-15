@@ -8,7 +8,7 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from core.contratos import CONTRATO_CORTE, CONTRATO_FTE
+from core.contratos import CONTRATO_CORTE, CONTRATO_FTE, CONTRATOS_VALIDOS, obter_contrato
 from core.resumo_executivo import (
     gerar_resumo_executivo_markdown,
     gerar_resumo_executivo_pdf,
@@ -159,6 +159,7 @@ def renderizar_aba_sync_api(
                     "Contrato destino",
                     options=[CONTRATO_CORTE, CONTRATO_FTE],
                     index=0 if contrato_id == CONTRATO_CORTE else 1,
+                    format_func=lambda cid: obter_contrato(cid).nome,
                 )
             origem_f = st.text_input(
                 "URL (Google Sheets) / Caminho da Pasta / Caminho do Banco SQLite|DuckDB",
@@ -199,7 +200,11 @@ def renderizar_aba_sync_api(
                             "ID": f["id"],
                             "Nome": f["nome"],
                             "Tipo": f["tipo"],
-                            "Contrato": f["contrato_id"],
+                            "Contrato": (
+                                obter_contrato(f["contrato_id"]).nome
+                                if f["contrato_id"] in CONTRATOS_VALIDOS
+                                else f["contrato_id"]
+                            ),
                             "Último Status": f["ultimo_status"],
                             "Última Execução": f.get("ultima_execucao") or "—",
                         }

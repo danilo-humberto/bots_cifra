@@ -1,4 +1,4 @@
-"""Visão geoespacial `🗺️ Mapa & Rota do Dia` para o contrato FTE & Recadastro (Fase 10 — LGPD-Safe).
+"""Visão geoespacial `🗺️ Mapa & Rota do Dia` para o contrato FTE (Fase 10 — LGPD-Safe).
 
 Implementa:
 - Mapa Leaflet interativo alimentado exclusivamente pelo DuckDB local (`producao_fte_recadastro.duckdb`)
@@ -362,8 +362,8 @@ def renderizar_view_mapa_rota_fte(
     on_abrir_configuracoes: Callable[[], None],
     on_voltar_auditoria: Callable[[], None] | None = None,
 ) -> None:
-    """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa para FTE & Recadastro."""
-    st.title("🗺️ Mapa & Rota do Dia — FTE & Recadastro")
+    """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa para FTE."""
+    st.title("🗺️ Mapa & Rota do Dia — FTE")
 
     if caminho_banco is None or resumo is None or int(resumo.get("total_visitas", 0)) == 0:
         st.info(

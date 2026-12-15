@@ -1,4 +1,4 @@
-"""Testes da Fase 7 — Arquitetura Multi-Contrato, Capacidades e Motor de Dados FTE/Recadastro."""
+"""Testes da Fase 7 — Arquitetura Multi-Contrato, Capacidades e Motor de Dados FTE."""
 
 from __future__ import annotations
 
@@ -164,12 +164,13 @@ def test_matriz_capacidades_e_mensagens_amigaveis() -> None:
     assert msg_conv and "Corte & Religação" in msg_conv
 
     # FTE possui GPS e conversão de vendas; não possui faturamento, SLA, duração, veículo nem ciclo
+    assert obter_contrato(CONTRATO_FTE).nome == "FTE"
     assert verificar_capacidade(CONTRATO_FTE, "tem_gps") is True
     assert verificar_capacidade(CONTRATO_FTE, "tem_conversao_vendas") is True
     for ausente in ("tem_faturamento", "tem_sla", "tem_duracao", "tem_veiculo", "tem_ciclo_explicito"):
         assert verificar_capacidade(CONTRATO_FTE, ausente) is False
         msg = mensagem_capacidade_ausente(CONTRATO_FTE, ausente)
-        assert msg is not None and "FTE & Recadastro" in msg
+        assert msg is not None and "**FTE**" in msg and "FTE & Recadastro" not in msg
 
     ausentes_fte = descrever_capacidades_ausentes(CONTRATO_FTE)
     assert set(ausentes_fte.keys()) == {

@@ -638,7 +638,7 @@ def test_roteamento_e_capacidades_ausentes_fte() -> None:
     for tema in ("faturamento em R$", "controle de SLA", "duração individual", "tipo de veículo moto/carro", "ciclo"):
         cap = consultar_capacidades_contrato_fte(tema)
         assert cap["disponivel"] is False
-        assert "FTE & Recadastro" in cap["mensagem_amigavel"]
+        assert "**FTE**" in cap["mensagem_amigavel"] and "FTE & Recadastro" not in cap["mensagem_amigavel"]
         assert len(cap["indicadores_disponiveis"]) > 0
 
     atalhos_1_dia = montar_atalhos_executivos_fte({"datas_disponiveis": ["2026-12-07"]})

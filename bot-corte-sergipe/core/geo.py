@@ -779,7 +779,7 @@ def gerar_pdf_a4_paisagem_laco(
 
 
 # =============================================================================
-# 6. Extensões Geoespaciais & Exportadores LGPD-Safe — Contrato FTE & Recadastro (Fase 10)
+# 6. Extensões Geoespaciais & Exportadores LGPD-Safe — Contrato FTE (Fase 10)
 # =============================================================================
 ORDEM_CATEGORIAS_FTE: tuple[str, ...] = ("VENDAS", "AUSENTE", "RECUSA", "FRAUDE", "OUTROS")
 
@@ -1063,16 +1063,16 @@ def gerar_pdf_a4_paisagem_laco_fte(
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
     ctx = contexto or {}
     periodo_txt = str(ctx.get("periodo") or "Todo o periodo")
-    titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - FTE & RECADASTRO")
+    titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - FTE")
     subtitulo = f"Periodo: {periodo_txt}  |  {len(itens)} visita(s)  |  Gerado em {agora}"
 
     pdf = _PDFA4PaisagemLaco(
         titulo=titulo_area,
         subtitulo=subtitulo,
-        rodape=f"FTE & Recadastro - Emitido em {agora}",
+        rodape=f"FTE - Emitido em {agora}",
         cor_primaria=_PDF_FTE_COR_PRIMARIA,
         cor_subtitulo=(209, 250, 229),
-        contrato_tag="Contrato FTE & Recadastro",
+        contrato_tag="Contrato FTE",
     )
     pdf.alias_nb_pages()
     pdf.add_page()

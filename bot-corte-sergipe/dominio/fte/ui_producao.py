@@ -1,4 +1,4 @@
-"""Visão operacional `📊 Produção & Metas` dedicada ao contrato FTE & Recadastro (Fase 9).
+"""Visão operacional `📊 Produção & Metas` dedicada ao contrato FTE (Fase 9).
 
 Implementa:
 - Alerta proativo para Agentes Fora da Lista (`vw_agentes_fte_fora_lista`) com ações diretas
@@ -429,7 +429,7 @@ def _column_config_tabela_fte() -> dict[str, Any]:
 
 
 # -----------------------------------------------------------------------------
-# Renderização Principal da Visão `📊 Produção & Metas` (FTE & Recadastro)
+# Renderização Principal da Visão `📊 Produção & Metas` (FTE)
 # -----------------------------------------------------------------------------
 def renderizar_view_producao_metas_fte(
     caminho_banco: Path | None,
@@ -440,13 +440,13 @@ def renderizar_view_producao_metas_fte(
     on_banco_atualizado: Callable[[Path], None],
     on_config_atualizada: Callable[[dict[str, Any]], None],
 ) -> None:
-    """Renderiza a visão `📊 Produção & Metas` completa para FTE & Recadastro."""
-    st.title("📊 Produção & Metas — FTE & Recadastro")
+    """Renderiza a visão `📊 Produção & Metas` completa para FTE."""
+    st.title("📊 Produção & Metas — FTE")
 
     destino = caminho_banco or BANCO_FTE_PADRAO_PATH
     if resumo is None or int(resumo.get("total_visitas", 0)) == 0:
         st.info(
-            "A base de visitas do contrato **FTE & Recadastro** ainda está vazia. "
+            "A base de visitas do contrato **FTE** ainda está vazia. "
             "Acesse **Painel & Configurações** para importar os arquivos CSV/Excel."
         )
         if st.button("⚙️ Abrir Painel & Configurações", type="primary", key="fte_painel_btn_ir_config"):

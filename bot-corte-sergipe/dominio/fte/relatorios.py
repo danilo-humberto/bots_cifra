@@ -1,4 +1,4 @@
-"""Geradores de resumo para WhatsApp, CSV e relatório PDF A4 Paisagem (297x210mm) para FTE & Recadastro.
+"""Geradores de resumo para WhatsApp, CSV e relatório PDF A4 Paisagem (297x210mm) para FTE.
 
 Todos os relatórios consomem exclusivamente o payload agregado LGPD-safe produzido por
 `banco_fte.consultar_painel_producao_fte(...)`, sem nunca expor CPF/CNPJ, nomes/contatos
@@ -121,7 +121,7 @@ def gerar_resumo_whatsapp_fte(
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
 
     linhas: list[str] = [
-        "📋 *RESUMO DE PRODUÇÃO & METAS — FTE & RECADASTRO*",
+        "📋 *RESUMO DE PRODUÇÃO & METAS — FTE*",
         f"📅 *{_resumo_filtros_texto_fte(dados_painel, filtros)}*",
         f"🎯 Meta individual: *{_fmt_int(meta_ag)}* visitas/agente",
         "",
@@ -220,7 +220,7 @@ def gerar_resumo_whatsapp_fte(
             f"⚠️ _Existem {len(fora_lista)} agente(s) fora da lista oficial aguardando vínculo/cadastro._"
         )
 
-    linhas.extend(["", f"_Gerado em {agora} — FTE & Recadastro_"])
+    linhas.extend(["", f"_Gerado em {agora} — FTE_"])
     return "\n".join(linhas)
 
 
@@ -359,10 +359,10 @@ class _PDFA4PaisagemFTE(FPDF):
         self.set_xy(10.0, 3.5)
         self.set_font("Helvetica", "B", 12.0)
         self.set_text_color(*_COR_BRANCO)
-        self.cell(185.0, 6.0, "RELATORIO DE PRODUCAO & METAS - FTE & RECADASTRO")
+        self.cell(185.0, 6.0, "RELATORIO DE PRODUCAO & METAS - FTE")
         self.set_font("Helvetica", "", 8.0)
         self.set_text_color(167, 243, 208)
-        self.cell(92.0, 6.0, "Contrato FTE & Recadastro", align="R", new_x="LMARGIN", new_y="NEXT")
+        self.cell(92.0, 6.0, "Contrato FTE", align="R", new_x="LMARGIN", new_y="NEXT")
 
         self.set_xy(10.0, 11.0)
         self.set_font("Helvetica", "", 7.8)
@@ -413,7 +413,7 @@ def gerar_pdf_a4_paisagem_fte(
     subtitulo = f"{_resumo_filtros_texto_fte(dados_painel, filtros)}  |  Meta/agente: {_fmt_int(meta_ag)}"
     pdf = _PDFA4PaisagemFTE(
         subtitulo,
-        f"FTE & Recadastro - Emitido em {agora}",
+        f"FTE - Emitido em {agora}",
     )
     pdf.alias_nb_pages()
     pdf.add_page()

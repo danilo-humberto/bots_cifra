@@ -1,4 +1,4 @@
-"""Motor de Auditoria de Campo, Anomalias & Monitoramento Tempo Real para FTE & Recadastro (Fase 10 — LGPD-Safe).
+"""Motor de Auditoria de Campo, Anomalias & Monitoramento Tempo Real para FTE (Fase 10 — LGPD-Safe).
 
 Responsabilidades:
 - Detectar automaticamente 5 desvios operacionais compatíveis com a base FTE via SQL no DuckDB local:
@@ -9,7 +9,7 @@ Responsabilidades:
      segundos (`DATAHORAFIM`) entre duas visitas consecutivas do mesmo agente no mesmo dia.
   5. `seq_improdutivas`: 5+ visitas consecutivas de `AUSENTE` ou `RECUSA` pelo mesmo agente.
 - Informar de forma amigável via matriz de capacidades (`contratos.py`) que checagens baseadas
-  em `duração individual` e `SLA` não constam na base FTE & Recadastro.
+  em `duração individual` e `SLA` não constam na base FTE.
 - **Monitoramento em Tempo Real & Ritmo** com precisão em segundos de `DATAHORAFIM`,
   relógio de referência configurável e semáforo (`< 15 min` Verde, `15m–1h` Amarelo,
   `> 1h` / Sem registro Vermelho).
@@ -79,7 +79,7 @@ from core.geo import (
 )
 
 # -----------------------------------------------------------------------------
-# Constantes, Metadados e Parâmetros (FTE & Recadastro)
+# Constantes, Metadados e Parâmetros (FTE)
 # -----------------------------------------------------------------------------
 ORDEM_ANOMALIAS_FTE: tuple[str, ...] = (
     ANOMALIA_SEM_GPS,
@@ -172,7 +172,7 @@ COLUNAS_EXPORTACAO_APONTAMENTOS_FTE: tuple[tuple[str, str], ...] = (
 
 @dataclass(frozen=True)
 class ParametrosAuditoriaFTE:
-    """Limiares configuráveis dos 5 detectores de anomalia compatíveis com FTE & Recadastro."""
+    """Limiares configuráveis dos 5 detectores de anomalia compatíveis com FTE."""
 
     cobertura_gps_min_pct: float = 50.0
     min_coord_repetida: int = 3
@@ -1941,7 +1941,7 @@ def gerar_excel_monitoramento_fte(
     ws = wb.active
     ws.title = "Monitoramento FTE"
 
-    titulo = "Monitoramento em Tempo Real — FTE & Recadastro (LGPD-Safe)"
+    titulo = "Monitoramento em Tempo Real — FTE (LGPD-Safe)"
     if data_label or relogio_referencia:
         titulo += f" | Data: {data_label or 'N/D'} | Relógio: {relogio_referencia or 'N/D'}"
 
@@ -2015,7 +2015,7 @@ def gerar_texto_clipboard_monitoramento_fte(
     relogio = resultado_tr.get("relogio_referencia") or "N/D"
 
     linhas = [
-        f"⏱️ *MONITORAMENTO TEMPO REAL — FTE & RECADASTRO*",
+        f"⏱️ *MONITORAMENTO TEMPO REAL — FTE*",
         f"📅 Data: *{data_br}* | ⏰ Relógio Ref.: *{relogio}*",
         (
             f"🟢 Ativos (<15m): *{res.get('verde', 0)}* | "

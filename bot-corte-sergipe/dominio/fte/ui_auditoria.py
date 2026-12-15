@@ -1,4 +1,4 @@
-"""Visão `🛡️ Auditoria & Monitoramento` para o contrato FTE & Recadastro (Fase 10 — LGPD-Safe).
+"""Visão `🛡️ Auditoria & Monitoramento` para o contrato FTE (Fase 10 — LGPD-Safe).
 
 Implementa:
 - **Seção 1 — Monitoramento Tempo Real & Ritmo:**
@@ -1058,8 +1058,8 @@ def renderizar_view_auditoria_monitoramento_fte(
     on_abrir_configuracoes: Callable[[], None],
     on_abrir_rota_mapa: Callable[[str, str | None], None],
 ) -> None:
-    """Renderiza a visão `🛡️ Auditoria & Monitoramento` completa para FTE & Recadastro."""
-    st.title("🛡️ Auditoria & Monitoramento — FTE & Recadastro")
+    """Renderiza a visão `🛡️ Auditoria & Monitoramento` completa para FTE."""
+    st.title("🛡️ Auditoria & Monitoramento — FTE")
 
     if caminho_banco is None or resumo is None or int(resumo.get("total_visitas", 0)) == 0:
         st.info(

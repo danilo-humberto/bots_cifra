@@ -179,7 +179,7 @@ def _recarregar_resumo_banco_fte(
     *,
     sincronizar_nuvem: bool = False,
 ) -> None:
-    """Atualiza resumo e status do banco isolado FTE & Recadastro na sessão."""
+    """Atualiza resumo e status do banco isolado FTE na sessão."""
     st.session_state["exportacao_fte_pronta"] = None
     if banco_fte_existe_e_valido(caminho_banco):
         st.session_state["resumo_banco_fte"] = resumo_banco_fte(caminho_banco)
@@ -742,18 +742,18 @@ def _renderizar_view_chatbot() -> None:
 
 
 def _renderizar_view_chatbot_fte() -> None:
-    """View 1 (FTE & Recadastro): Chatbot analítico LGPD-safe + gráficos interativos."""
+    """View 1 (FTE): Chatbot analítico LGPD-safe + gráficos interativos."""
     resumo_fte: dict[str, Any] | None = st.session_state.get("resumo_banco_fte")
     banco_fte_str: str | None = st.session_state.get("banco_fte_ativo")
     caminho_banco = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
     chave_api = _obter_chave_api()
     modelo = st.session_state["modelo_escolhido"]
 
-    st.title("💬 Assistente Analítico — FTE & Recadastro")
+    st.title("💬 Assistente Analítico — FTE")
 
     if resumo_fte is None or int(resumo_fte.get("total_visitas", 0)) == 0:
         st.info(
-            "A base de visitas do contrato **FTE & Recadastro** ainda está vazia. "
+            "A base de visitas do contrato **FTE** ainda está vazia. "
             "Importe um ou mais arquivos CSV/Excel em **⚙️ Painel & Configurações** para iniciar as análises."
         )
         if st.button("⚙️ Abrir Painel & Configurações", type="primary", key="fte_chat_abrir_painel"):

@@ -138,7 +138,7 @@ def salvar_config(config: dict[str, Any], caminho: Path | str | None = None) -> 
 
 
 def config_fte_padrao() -> dict[str, Any]:
-    """Retorna uma cópia limpa das configurações padrão do contrato FTE & Recadastro."""
+    """Retorna uma cópia limpa das configurações padrão do contrato FTE."""
     return {
         "meta_por_agente": META_AGENTE_FTE_PADRAO,
         "deduplicar_por_nr_visita_automatico": True,

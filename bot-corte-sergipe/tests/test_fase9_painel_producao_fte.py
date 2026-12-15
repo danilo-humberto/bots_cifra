@@ -1,4 +1,4 @@
-"""Testes automatizados da Fase 9 — Painel de Produção, Metas & Relatórios A4 Paisagem (FTE & Recadastro)."""
+"""Testes automatizados da Fase 9 — Painel de Produção, Metas & Relatórios A4 Paisagem (FTE)."""
 
 from __future__ import annotations
 
@@ -398,7 +398,8 @@ def test_exportacoes_whatsapp_csv_e_pdf_a4_lgpd_safe(tmp_path: Path) -> None:
         ocultar_zerados=True,
     )
     wpp_geral = gerar_resumo_whatsapp_fte(dados_geral)
-    assert "RESUMO DE PRODUÇÃO & METAS — FTE & RECADASTRO" in wpp_geral
+    assert "RESUMO DE PRODUÇÃO & METAS — FTE" in wpp_geral
+    assert "FTE & RECADASTRO" not in wpp_geral
     assert "QUEBRA POR REGIONAL" in wpp_geral
     assert "TOP 5 AGENTES" in wpp_geral
     _assert_sem_pii_texto(wpp_geral)

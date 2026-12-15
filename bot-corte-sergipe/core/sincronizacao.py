@@ -495,7 +495,7 @@ def executar_sincronizacao_fonte(
                 "total_arquivos": int(info_fte["total_arquivos"]),
             }
             msg = (
-                f"{info_fte['total_inseridos']} visita(s) inserida(s) em FTE & Recadastro "
+                f"{info_fte['total_inseridos']} visita(s) inserida(s) em FTE "
                 f"({info_fte['duplicados_ignorados']} duplicado(s) ignorado(s))."
             )
 
