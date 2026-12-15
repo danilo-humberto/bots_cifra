@@ -750,7 +750,7 @@
         }
         let html = `<div class="legend-title">Legenda (${points.length.toLocaleString("pt-BR")} pts)</div>`;
         for (let i = 0; i < activeCats.length; i++) {
-          if (currentPopupMode !== "fte" && counts[i] === 0 && i === 4) continue;
+          if (currentPopupMode !== "fte" && counts[i] === 0 && (activeCats[i].key === "outros_concluidos" || activeCats[i].key === "cad_outros")) continue;
           html += `
             <div class="legend-item">
               <span class="legend-left">

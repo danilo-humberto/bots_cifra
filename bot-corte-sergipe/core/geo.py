@@ -89,6 +89,77 @@ METADADOS_CATEGORIAS: dict[str, dict[str, Any]] = {
     },
 }
 
+# -----------------------------------------------------------------------------
+# Categorias de marcadores para a operação de Cadastro & Vistoria
+# -----------------------------------------------------------------------------
+CATEGORIA_CAD_VIABILIDADE: str = "cad_viabilidade"
+CATEGORIA_CAD_COMERCIAL: str = "cad_servicos_comerciais"
+CATEGORIA_CAD_VISTORIA: str = "cad_vistoria"
+CATEGORIA_CAD_VERIFICACAO: str = "cad_verificacao"
+CATEGORIA_CAD_IMPRODUTIVA: str = "cad_nao_concluido"
+CATEGORIA_CAD_FORA_SLA: str = "cad_fora_sla"
+CATEGORIA_CAD_OUTROS: str = "cad_outros"
+
+ORDEM_CATEGORIAS_CADASTRO: tuple[str, ...] = (
+    CATEGORIA_CAD_VIABILIDADE,
+    CATEGORIA_CAD_COMERCIAL,
+    CATEGORIA_CAD_VISTORIA,
+    CATEGORIA_CAD_VERIFICACAO,
+    CATEGORIA_CAD_IMPRODUTIVA,
+    CATEGORIA_CAD_FORA_SLA,
+    CATEGORIA_CAD_OUTROS,
+)
+
+METADADOS_CATEGORIAS_CADASTRO: dict[str, dict[str, Any]] = {
+    CATEGORIA_CAD_VIABILIDADE: {
+        "rotulo": "Viabilidade",
+        "rotulo_curto": "Viabilidade",
+        "cor": "#3B82F6",
+        "cor_rgb": (59, 130, 246),
+    },
+    CATEGORIA_CAD_COMERCIAL: {
+        "rotulo": "Serviços Comerciais",
+        "rotulo_curto": "Serv. Comerciais",
+        "cor": "#10B981",
+        "cor_rgb": (16, 185, 129),
+    },
+    CATEGORIA_CAD_VISTORIA: {
+        "rotulo": "Vistoria",
+        "rotulo_curto": "Vistoria",
+        "cor": "#8B5CF6",
+        "cor_rgb": (139, 92, 246),
+    },
+    CATEGORIA_CAD_VERIFICACAO: {
+        "rotulo": "Verificação",
+        "rotulo_curto": "Verificação",
+        "cor": "#06B6D4",
+        "cor_rgb": (6, 182, 212),
+    },
+    CATEGORIA_CAD_IMPRODUTIVA: {
+        "rotulo": "Não Concluído / Improdutiva",
+        "rotulo_curto": "Improdutiva",
+        "cor": "#EF4444",
+        "cor_rgb": (239, 68, 68),
+    },
+    CATEGORIA_CAD_FORA_SLA: {
+        "rotulo": "Fora do SLA",
+        "rotulo_curto": "Fora do SLA",
+        "cor": "#F59E0B",
+        "cor_rgb": (245, 158, 11),
+    },
+    CATEGORIA_CAD_OUTROS: {
+        "rotulo": "Outros Concluídos",
+        "rotulo_curto": "Outros",
+        "cor": "#64748B",
+        "cor_rgb": (100, 116, 139),
+    },
+}
+
+_TODOS_METADADOS_CATEGORIAS: dict[str, dict[str, Any]] = {
+    **METADADOS_CATEGORIAS,
+    **METADADOS_CATEGORIAS_CADASTRO,
+}
+
 # Campos estritamente operacionais permitidos em exportações da Seleção em Laço (LGPD-safe)
 COLUNAS_EXPORTACAO_LACO: tuple[tuple[str, str], ...] = (
     ("ordem_servico", "Ordem de Serviço"),
@@ -266,12 +337,42 @@ def classificar_marcador_operacao(
     return CATEGORIA_OUTROS
 
 
+def classificar_marcador_cadastro(
+    status_norm: str | None,
+    tipo_atividade: str | None,
+    dentro_do_sla: bool | None,
+    *,
+    destacar_fora_sla: bool = True,
+) -> str:
+    """Classifica uma OS de Cadastro & Vistoria nas categorias operacionais do mapa."""
+    st_chave = _normalizar_texto_chave(status_norm)
+    tipo_chave = _normalizar_texto_chave(tipo_atividade)
+
+    if st_chave in {"nao concluido", "improdutiva", "improdutivo"} or (
+        "nao" in st_chave and "concluid" in st_chave
+    ):
+        return CATEGORIA_CAD_IMPRODUTIVA
+
+    if destacar_fora_sla and dentro_do_sla is False:
+        return CATEGORIA_CAD_FORA_SLA
+
+    if "viabilidade" in tipo_chave:
+        return CATEGORIA_CAD_VIABILIDADE
+    if "comerc" in tipo_chave:
+        return CATEGORIA_CAD_COMERCIAL
+    if "vistoria" in tipo_chave:
+        return CATEGORIA_CAD_VISTORIA
+    if "verific" in tipo_chave:
+        return CATEGORIA_CAD_VERIFICACAO
+    return CATEGORIA_CAD_OUTROS
+
+
 def obter_cor_categoria(categoria: str) -> str:
-    return str(METADADOS_CATEGORIAS.get(categoria, METADADOS_CATEGORIAS[CATEGORIA_OUTROS])["cor"])
+    return str(_TODOS_METADADOS_CATEGORIAS.get(categoria, METADADOS_CATEGORIAS[CATEGORIA_OUTROS])["cor"])
 
 
 def obter_rotulo_categoria(categoria: str) -> str:
-    return str(METADADOS_CATEGORIAS.get(categoria, METADADOS_CATEGORIAS[CATEGORIA_OUTROS])["rotulo"])
+    return str(_TODOS_METADADOS_CATEGORIAS.get(categoria, METADADOS_CATEGORIAS[CATEGORIA_OUTROS])["rotulo"])
 
 
 # -----------------------------------------------------------------------------
@@ -651,6 +752,8 @@ def gerar_pdf_a4_paisagem_laco(
     pontos: Sequence[dict[str, Any]],
     *,
     contexto: dict[str, Any] | None = None,
+    nome_sistema: str = "BOT CORTE SERGIPE",
+    contrato_rotulo: str = "Contrato Corte & Religacao",
 ) -> bytes:
     """Gera PDF A4 Paisagem (`297x210mm`) dos pontos selecionados no Laço/Rota com link clicável do Google Maps.
 
@@ -662,35 +765,56 @@ def gerar_pdf_a4_paisagem_laco(
     ctx = contexto or {}
     ciclo_txt = str(ctx.get("ciclo") or "Todos os ciclos")
     titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - CAMPO")
+    eh_cadastro = str(ctx.get("modo_categorias") or "").strip().lower() == "cadastro"
+    if eh_cadastro and contrato_rotulo == "Contrato Corte & Religacao":
+        contrato_rotulo = "Contrato Cadastro & Vistoria"
+    if eh_cadastro and nome_sistema == "BOT CORTE SERGIPE":
+        nome_sistema = "BOT CADASTRO SERGIPE"
+    rodape_base = "Cadastro & Vistoria" if eh_cadastro else "Corte & Religacao"
     subtitulo = f"Ciclo: {ciclo_txt}  |  {len(itens)} OS selecionada(s)  |  Gerado em {agora}"
 
     pdf = _PDFA4PaisagemLaco(
-        titulo=titulo_area,
+        titulo=f"{titulo_area} ({nome_sistema})" if nome_sistema != "BOT CORTE SERGIPE" else titulo_area,
         subtitulo=subtitulo,
-        rodape=f"Corte & Religacao - Emitido em {agora}",
-        cor_primaria=_PDF_COR_PRIMARIA,
-        cor_subtitulo=(203, 213, 225),
-        contrato_tag="Contrato Corte & Religacao",
+        rodape=f"{rodape_base} - Emitido em {agora}",
+        cor_primaria=(76, 29, 149) if eh_cadastro else _PDF_COR_PRIMARIA,
+        cor_subtitulo=(221, 214, 254) if eh_cadastro else (203, 213, 225),
+        contrato_tag=contrato_rotulo,
     )
     pdf.alias_nb_pages()
     pdf.add_page()
 
     # Contadores KPI da área circulada / rota
     qtd_total = len(itens)
-    qtd_improd = sum(1 for i in itens if i["categoria"] == CATEGORIA_IMPRODUTIVA)
-    qtd_fora_sla = sum(1 for i in itens if i["categoria"] == CATEGORIA_FORA_SLA)
-    qtd_susp = sum(1 for i in itens if i["categoria"] == CATEGORIA_SUSPENSAO)
-    qtd_relig = sum(1 for i in itens if i["categoria"] == CATEGORIA_RELIGACAO)
+    if eh_cadastro:
+        qtd_viab = sum(1 for i in itens if i["categoria"] == CATEGORIA_CAD_VIABILIDADE)
+        qtd_com = sum(1 for i in itens if i["categoria"] == CATEGORIA_CAD_COMERCIAL)
+        qtd_vist_ver = sum(
+            1 for i in itens if i["categoria"] in {CATEGORIA_CAD_VISTORIA, CATEGORIA_CAD_VERIFICACAO}
+        )
+        qtd_improd = sum(1 for i in itens if i["categoria"] == CATEGORIA_CAD_IMPRODUTIVA)
+        qtd_fora_sla = sum(1 for i in itens if i["categoria"] == CATEGORIA_CAD_FORA_SLA)
+        kpis_topo = [
+            ("TOTAL OS", str(qtd_total), _PDF_COR_ACENTO),
+            ("VIABILIDADE", str(qtd_viab), METADADOS_CATEGORIAS_CADASTRO[CATEGORIA_CAD_VIABILIDADE]["cor_rgb"]),
+            ("COMERCIAIS", str(qtd_com), METADADOS_CATEGORIAS_CADASTRO[CATEGORIA_CAD_COMERCIAL]["cor_rgb"]),
+            ("VIST. / VERIF.", str(qtd_vist_ver), METADADOS_CATEGORIAS_CADASTRO[CATEGORIA_CAD_VISTORIA]["cor_rgb"]),
+            ("IMPROD. / SLA", f"{qtd_improd} / {qtd_fora_sla}", METADADOS_CATEGORIAS_CADASTRO[CATEGORIA_CAD_IMPRODUTIVA]["cor_rgb"]),
+        ]
+    else:
+        qtd_improd = sum(1 for i in itens if i["categoria"] == CATEGORIA_IMPRODUTIVA)
+        qtd_fora_sla = sum(1 for i in itens if i["categoria"] == CATEGORIA_FORA_SLA)
+        qtd_susp = sum(1 for i in itens if i["categoria"] == CATEGORIA_SUSPENSAO)
+        qtd_relig = sum(1 for i in itens if i["categoria"] == CATEGORIA_RELIGACAO)
+        kpis_topo = [
+            ("TOTAL OS", str(qtd_total), _PDF_COR_ACENTO),
+            ("SUSPENSOES", str(qtd_susp), METADADOS_CATEGORIAS[CATEGORIA_SUSPENSAO]["cor_rgb"]),
+            ("RELIGACOES", str(qtd_relig), METADADOS_CATEGORIAS[CATEGORIA_RELIGACAO]["cor_rgb"]),
+            ("IMPRODUTIVAS", str(qtd_improd), METADADOS_CATEGORIAS[CATEGORIA_IMPRODUTIVA]["cor_rgb"]),
+            ("FORA DO SLA", str(qtd_fora_sla), METADADOS_CATEGORIAS[CATEGORIA_FORA_SLA]["cor_rgb"]),
+        ]
     equipes_unicas = sorted({i["equipe"] for i in itens if i["equipe"]})
     bairros_unicos = sorted({i["bairro"] for i in itens if i["bairro"]})
-
-    kpis_topo = [
-        ("TOTAL OS", str(qtd_total), _PDF_COR_ACENTO),
-        ("SUSPENSOES", str(qtd_susp), METADADOS_CATEGORIAS[CATEGORIA_SUSPENSAO]["cor_rgb"]),
-        ("RELIGACOES", str(qtd_relig), METADADOS_CATEGORIAS[CATEGORIA_RELIGACAO]["cor_rgb"]),
-        ("IMPRODUTIVAS", str(qtd_improd), METADADOS_CATEGORIAS[CATEGORIA_IMPRODUTIVA]["cor_rgb"]),
-        ("FORA DO SLA", str(qtd_fora_sla), METADADOS_CATEGORIAS[CATEGORIA_FORA_SLA]["cor_rgb"]),
-    ]
     y_apos_kpi = _desenhar_faixa_kpis_laco(pdf, kpis_topo)
 
     # Linha secundária de resumo
@@ -724,7 +848,7 @@ def gerar_pdf_a4_paisagem_laco(
             _desenhar_cabecalho_tabela_laco_corte(pdf)
 
         y0 = pdf.get_y()
-        cor_cat = METADADOS_CATEGORIAS.get(
+        cor_cat = _TODOS_METADADOS_CATEGORIAS.get(
             item["categoria"], METADADOS_CATEGORIAS[CATEGORIA_OUTROS]
         )["cor_rgb"]
         pdf.set_fill_color(*(_PDF_COR_ZEBRA if idx % 2 == 1 else _PDF_COR_BRANCO))

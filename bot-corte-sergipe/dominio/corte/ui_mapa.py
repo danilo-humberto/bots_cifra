@@ -30,28 +30,35 @@ from dominio.corte.banco import (
     consultar_pontos_mapa_banco,
     obter_opcoes_filtros_mapa_banco,
 )
+from core.config import RAIZ_PROJETO
+from core.contratos import CONTRATO_CADASTRO, CONTRATO_CORTE
 from core.geo import (
+    CATEGORIA_CAD_COMERCIAL,
+    CATEGORIA_CAD_FORA_SLA,
+    CATEGORIA_CAD_IMPRODUTIVA,
+    CATEGORIA_CAD_OUTROS,
+    CATEGORIA_CAD_VERIFICACAO,
+    CATEGORIA_CAD_VIABILIDADE,
+    CATEGORIA_CAD_VISTORIA,
     CATEGORIA_FORA_SLA,
     CATEGORIA_IMPRODUTIVA,
     CATEGORIA_OUTROS,
     CATEGORIA_RELIGACAO,
     CATEGORIA_SUSPENSAO,
     METADADOS_CATEGORIAS,
+    METADADOS_CATEGORIAS_CADASTRO,
     ORDEM_CATEGORIAS,
+    ORDEM_CATEGORIAS_CADASTRO,
     filtrar_pontos_no_poligono,
     gerar_csv_selecao_laco,
     gerar_pdf_a4_paisagem_laco,
     obter_rotulo_categoria,
 )
-
-from core.config import RAIZ_PROJETO
 _DIR_COMPONENTE_MAPA = RAIZ_PROJETO / "componentes" / "mapa_leaflet"
 _mapa_leaflet_component = components.declare_component(
     "mapa_leaflet_corte",
     path=str(_DIR_COMPONENTE_MAPA),
 )
-
-_CAT_PARA_INDICE: dict[str, int] = {cat: idx for idx, cat in enumerate(ORDEM_CATEGORIAS)}
 
 _MODOS_RENDER: dict[str, str] = {
     "canvas": "⚡ Modo Rápido",
@@ -110,6 +117,7 @@ def _consultar_pontos_mapa_cached(
     categorias: tuple[str, ...],
     destacar_fora_sla: bool,
     mapa_veiculos_json: str,
+    modo_categorias: str = "corte",
 ) -> dict[str, Any]:
     _ = mtime
     mapa_veiculos = json.loads(mapa_veiculos_json) if mapa_veiculos_json else {}
@@ -126,11 +134,17 @@ def _consultar_pontos_mapa_cached(
         categorias=list(categorias) or None,
         destacar_fora_sla=destacar_fora_sla,
         mapa_veiculos=mapa_veiculos,
+        modo_categorias=modo_categorias,
     )
 
 
-def _compactar_pontos_para_js(pontos: list[dict[str, Any]]) -> list[list[Any]]:
+def _compactar_pontos_para_js(
+    pontos: list[dict[str, Any]],
+    ordem_categorias: tuple[str, ...] = ORDEM_CATEGORIAS,
+) -> list[list[Any]]:
     """Converte lista de pontos em tuplas compactas para tráfego instantâneo (30k+ pontos)."""
+    cat_para_indice = {cat: idx for idx, cat in enumerate(ordem_categorias)}
+    fallback_idx = len(ordem_categorias) - 1
     compactos: list[list[Any]] = []
     for p in pontos:
         sla_val = p.get("dentro_do_sla")
@@ -140,7 +154,7 @@ def _compactar_pontos_para_js(pontos: list[dict[str, Any]]) -> list[list[Any]]:
                 int(p["idx"]),
                 float(p["lat"]),
                 float(p["lon"]),
-                int(_CAT_PARA_INDICE.get(str(p.get("categoria") or CATEGORIA_OUTROS), 4)),
+                int(cat_para_indice.get(str(p.get("categoria") or ""), fallback_idx)),
                 p.get("ordem_rota"),
                 str(p.get("ordem_servico") or ""),
                 str(p.get("inicio_fim") or ""),
@@ -217,6 +231,7 @@ def _renderizar_painel_rota_dia(
     ciclo_label: str,
     equipe_nome: str,
     data_label: str,
+    modo_categorias: str = "corte",
 ) -> None:
     st.markdown(
         f"""
@@ -261,6 +276,7 @@ def _renderizar_painel_rota_dia(
                 contexto={
                     "ciclo": f"{ciclo_label} | Dia {data_label}",
                     "titulo": f"ROTA DO DIA - {equipe_nome}",
+                    "modo_categorias": modo_categorias,
                 },
             ),
             file_name=f"{slug_rota}_a4_paisagem.pdf",
@@ -292,12 +308,10 @@ def _renderizar_painel_selecao_laco(
     *,
     ciclo_label: str,
     on_limpar_laco: Callable[[], None],
+    modo_categorias: str = "corte",
 ) -> None:
+    eh_cadastro = modo_categorias == "cadastro"
     qtd = len(pontos_selecionados)
-    qtd_susp = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_SUSPENSAO)
-    qtd_relig = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_RELIGACAO)
-    qtd_improd = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_IMPRODUTIVA)
-    qtd_sla = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_FORA_SLA)
     bairros_sel = sorted({p["bairro"] for p in pontos_selecionados if p.get("bairro")})
     equipes_sel = sorted({p["equipe"] for p in pontos_selecionados if p.get("equipe")})
 
@@ -314,12 +328,32 @@ def _renderizar_painel_selecao_laco(
             st.rerun()
         return
 
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Total no Laço", _fmt_int(qtd))
-    m2.metric("🔵 Suspensões", _fmt_int(qtd_susp))
-    m3.metric("🟢 Religações", _fmt_int(qtd_relig))
-    m4.metric("🔴 Improdutivas", _fmt_int(qtd_improd))
-    m5.metric("🟠 Fora do SLA", _fmt_int(qtd_sla))
+    if eh_cadastro:
+        qtd_viab = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_CAD_VIABILIDADE)
+        qtd_com = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_CAD_COMERCIAL)
+        qtd_vist_ver = sum(
+            1
+            for p in pontos_selecionados
+            if p.get("categoria") in {CATEGORIA_CAD_VISTORIA, CATEGORIA_CAD_VERIFICACAO}
+        )
+        qtd_improd = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_CAD_IMPRODUTIVA)
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Total no Laço", _fmt_int(qtd))
+        m2.metric("🔵 Viabilidade", _fmt_int(qtd_viab))
+        m3.metric("🟢 Serv. Comerciais", _fmt_int(qtd_com))
+        m4.metric("🟣 Vist. / Verif.", _fmt_int(qtd_vist_ver))
+        m5.metric("🔴 Improdutivas", _fmt_int(qtd_improd))
+    else:
+        qtd_susp = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_SUSPENSAO)
+        qtd_relig = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_RELIGACAO)
+        qtd_improd = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_IMPRODUTIVA)
+        qtd_sla = sum(1 for p in pontos_selecionados if p.get("categoria") == CATEGORIA_FORA_SLA)
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Total no Laço", _fmt_int(qtd))
+        m2.metric("🔵 Suspensões", _fmt_int(qtd_susp))
+        m3.metric("🟢 Religações", _fmt_int(qtd_relig))
+        m4.metric("🔴 Improdutivas", _fmt_int(qtd_improd))
+        m5.metric("🟠 Fora do SLA", _fmt_int(qtd_sla))
 
     bairros_txt = ", ".join(bairros_sel[:6]) + (f" (+{len(bairros_sel) - 6})" if len(bairros_sel) > 6 else "")
     st.caption(
@@ -334,6 +368,7 @@ def _renderizar_painel_selecao_laco(
         contexto={
             "ciclo": ciclo_label,
             "titulo": f"SELECAO EM LACO ({qtd} OS)",
+            "modo_categorias": modo_categorias,
         },
     )
 
@@ -381,8 +416,13 @@ def renderizar_view_mapa_rota(
     config_atual: dict[str, Any],
     on_abrir_configuracoes: Callable[[], None],
     on_voltar_auditoria: Callable[[], None] | None = None,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
     """Renderiza a visão `🗺️ Mapa & Rota do Dia` completa no Streamlit."""
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    modo_categorias = "cadastro" if eh_cadastro else "corte"
+    ordem_cats_ativa = ORDEM_CATEGORIAS_CADASTRO if eh_cadastro else ORDEM_CATEGORIAS
+    meta_cats_ativa = METADADOS_CATEGORIAS_CADASTRO if eh_cadastro else METADADOS_CATEGORIAS
     st.title("🗺️ Mapa & Rota do Dia")
 
     if caminho_banco is None or resumo is None:
@@ -523,6 +563,7 @@ def renderizar_view_mapa_rota(
             (),
             True,
             mapa_veiculos_json,
+            modo_categorias,
         )
         datas_eq = previa_eq.get("datas_no_recorte") or []
         if datas_eq:
@@ -589,8 +630,8 @@ def renderizar_view_mapa_rota(
     with h3:
         categorias_sel = st.multiselect(
             "Categorias de Cor (opcional)",
-            options=list(ORDEM_CATEGORIAS),
-            format_func=lambda c: METADADOS_CATEGORIAS[c]["rotulo"],
+            options=list(ordem_cats_ativa),
+            format_func=lambda c: meta_cats_ativa[c]["rotulo"],
             placeholder="Todas as categorias",
             key="mapa_categorias_sel",
         )
@@ -619,6 +660,7 @@ def renderizar_view_mapa_rota(
             tuple(categorias_sel),
             destacar_fora_sla,
             mapa_veiculos_json,
+            modo_categorias,
         )
 
     resumo_geo = resultado["resumo"]
@@ -640,10 +682,21 @@ def renderizar_view_mapa_rota(
             f"Descartados fora de Sergipe: {_fmt_int(resumo_geo['total_fora_sergipe'])}"
         ),
     )
-    k2.metric("🔵 Suspensão Concluída", _fmt_int(cont_cat.get(CATEGORIA_SUSPENSAO, 0)))
-    k3.metric("🟢 Religação Concluída", _fmt_int(cont_cat.get(CATEGORIA_RELIGACAO, 0)))
-    k4.metric("🔴 Improdutivas", _fmt_int(cont_cat.get(CATEGORIA_IMPRODUTIVA, 0)))
-    k5.metric("🟠 Fora do SLA", _fmt_int(cont_cat.get(CATEGORIA_FORA_SLA, 0)))
+    if eh_cadastro:
+        k2.metric("🔵 Viabilidade", _fmt_int(cont_cat.get(CATEGORIA_CAD_VIABILIDADE, 0)))
+        k3.metric("🟢 Serv. Comerciais", _fmt_int(cont_cat.get(CATEGORIA_CAD_COMERCIAL, 0)))
+        k4.metric(
+            "🟣 Vistoria / Verif.",
+            _fmt_int(
+                cont_cat.get(CATEGORIA_CAD_VISTORIA, 0) + cont_cat.get(CATEGORIA_CAD_VERIFICACAO, 0)
+            ),
+        )
+        k5.metric("🔴 Improdutivas", _fmt_int(cont_cat.get(CATEGORIA_CAD_IMPRODUTIVA, 0)))
+    else:
+        k2.metric("🔵 Suspensão Concluída", _fmt_int(cont_cat.get(CATEGORIA_SUSPENSAO, 0)))
+        k3.metric("🟢 Religação Concluída", _fmt_int(cont_cat.get(CATEGORIA_RELIGACAO, 0)))
+        k4.metric("🔴 Improdutivas", _fmt_int(cont_cat.get(CATEGORIA_IMPRODUTIVA, 0)))
+        k5.metric("🟠 Fora do SLA", _fmt_int(cont_cat.get(CATEGORIA_FORA_SLA, 0)))
 
     if resumo_geo["total_fora_sergipe"] > 0:
         st.caption(
@@ -661,6 +714,7 @@ def renderizar_view_mapa_rota(
             ciclo_label=ciclo_escolhido,
             equipe_nome=equipe_rota,
             data_label=data_rota_br,
+            modo_categorias=modo_categorias,
         )
     elif len(equipes_sel) == 1 and not data_iso_sel and pontos:
         st.info(
@@ -682,10 +736,18 @@ def renderizar_view_mapa_rota(
         return
 
     # 7. Renderização do componente Leaflet bidirecional
-    pontos_compactos = _compactar_pontos_para_js(pontos)
+    pontos_compactos = _compactar_pontos_para_js(pontos, ordem_categorias=ordem_cats_ativa)
     rota_ativa = bool(rota_dia and rota_dia.get("ativa"))
     rota_coords = rota_dia["coordenadas_linha"] if rota_ativa else []
-    data_hash = _calcular_hash_recorte(pontos_compactos, rota_ativa, destacar_fora_sla)
+    data_hash = _calcular_hash_recorte(pontos_compactos, rota_ativa, destacar_fora_sla) + f"|{modo_categorias}"
+    cats_js = [
+        {
+            "key": c,
+            "label": meta_cats_ativa[c]["rotulo"],
+            "color": meta_cats_ativa[c]["cor"],
+        }
+        for c in ordem_cats_ativa
+    ]
 
     evento_mapa = _mapa_leaflet_component(
         points_compact=pontos_compactos,
@@ -695,6 +757,7 @@ def renderizar_view_mapa_rota(
         route_coords=rota_coords,
         data_hash=data_hash,
         clear_lasso_token=int(st.session_state["mapa_clear_lasso_token"]),
+        categories=cats_js,
         height=620,
         key="mapa_leaflet_principal",
     )
@@ -719,6 +782,7 @@ def renderizar_view_mapa_rota(
                 pontos_sel,
                 ciclo_label=ciclo_escolhido,
                 on_limpar_laco=_limpar_laco,
+                modo_categorias=modo_categorias,
             )
     else:
         st.caption(
