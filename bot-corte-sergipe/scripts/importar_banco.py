@@ -21,6 +21,12 @@ _RAIZ = str(Path(__file__).resolve().parent.parent)
 if _RAIZ not in sys.path:
     sys.path.insert(0, _RAIZ)
 
+from dominio.cadastro.banco import (
+    BANCO_CADASTRO_PADRAO_PATH,
+    adicionar_ou_atualizar_ciclo_cadastro,
+    atualizar_valores_servicos_cadastro_planilha,
+    reconstruir_banco_cadastro_completo,
+)
 from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
     adicionar_ou_atualizar_ciclo_fechamento,
@@ -41,15 +47,25 @@ def _fmt_brl(valor: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Constrói ou atualiza o banco DuckDB de 3 tabelas do Bot Corte Sergipe."
+        description="Constrói ou atualiza o banco DuckDB de 3 tabelas (Corte ou Cadastro)."
+    )
+    parser.add_argument(
+        "--contrato",
+        choices=["corte", "cadastro"],
+        default="corte",
+        help="Contrato alvo: 'corte' (padrão) ou 'cadastro'.",
     )
     parser.add_argument(
         "--fechamento",
-        help="Caminho da planilha de fechamento (ex.: base_fechamento.xlsx) para reconstrução completa.",
+        help="Caminho da planilha de fechamento/medição para reconstrução completa.",
     )
     parser.add_argument(
         "--equipes",
         help="Caminho da planilha de equipes (ex.: Valores__Igua.xlsx, aba 'Códigos TOA').",
+    )
+    parser.add_argument(
+        "--valores",
+        help="Caminho da planilha de valores de Cadastro (ex.: Valores__Igua.xlsx, aba 'Cadastro').",
     )
     parser.add_argument(
         "--aba-equipes",
@@ -57,9 +73,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Nome da aba de equipes no arquivo de equipes (padrão: 'Códigos TOA').",
     )
     parser.add_argument(
+        "--aba-valores",
+        default="Cadastro",
+        help="Nome da aba de valores do Cadastro (padrão: 'Cadastro').",
+    )
+    parser.add_argument(
         "--abas-fechamento",
         nargs="+",
-        help="Lista opcional de abas do fechamento (se omitido, detecta abas numéricas como 07, 8, 9, 10).",
+        help="Lista opcional de abas do fechamento (se omitido, detecta abas numéricas ou aba 'Base').",
     )
     parser.add_argument(
         "--adicionar-ciclo",
@@ -70,23 +91,34 @@ def main(argv: list[str] | None = None) -> int:
         help="Atualiza apenas a tabela `equipes` a partir deste arquivo.",
     )
     parser.add_argument(
+        "--atualizar-valores",
+        help="Atualiza apenas `servicos_valores` do Cadastro a partir de Valores__Igua.xlsx (aba 'Cadastro').",
+    )
+    parser.add_argument(
         "--migrar",
         action="store_true",
         help="Aplica todas as migrations pendentes (`migrations/*.sql`) no banco existente sem apagar dados.",
     )
     parser.add_argument(
         "--saida",
-        default=str(BANCO_PADRAO_PATH),
-        help=f"Caminho do arquivo .duckdb (padrão: {BANCO_PADRAO_PATH.name}).",
+        default=None,
+        help="Caminho do arquivo .duckdb (padrão automático conforme --contrato).",
     )
     args = parser.parse_args(argv)
-    destino = Path(args.saida).expanduser()
+    eh_cadastro = args.contrato == "cadastro"
+    destino_padrao = BANCO_CADASTRO_PADRAO_PATH if eh_cadastro else BANCO_PADRAO_PATH
+    destino = Path(args.saida).expanduser() if args.saida else destino_padrao
 
     try:
         if args.adicionar_ciclo:
             arq = Path(args.adicionar_ciclo.strip().strip('"').strip("'")).expanduser()
-            print(f"[Incremental] Carregando ciclo(s) de '{arq}' em '{destino}'...")
-            info = adicionar_ou_atualizar_ciclo_fechamento(
+            print(f"[Incremental | {args.contrato}] Carregando ciclo(s) de '{arq}' em '{destino}'...")
+            fn_ciclo = (
+                adicionar_ou_atualizar_ciclo_cadastro
+                if eh_cadastro
+                else adicionar_ou_atualizar_ciclo_fechamento
+            )
+            info = fn_ciclo(
                 arq,
                 caminho_banco=destino,
                 abas=args.abas_fechamento,
@@ -111,6 +143,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - Tempo            : {info['duracao_segundos']}s")
             return 0
 
+        if args.atualizar_valores:
+            arq = Path(args.atualizar_valores.strip().strip('"').strip("'")).expanduser()
+            print(f"[Valores Cadastro] Atualizando `servicos_valores` via '{arq}' (aba '{args.aba_valores}')...")
+            info = atualizar_valores_servicos_cadastro_planilha(
+                arq,
+                caminho_banco=destino,
+                aba=args.aba_valores,
+            )
+            print("Tabela `servicos_valores` atualizada!")
+            print(f"  - Serviços válidos : {_fmt_int(info['total_servicos'])}")
+            print(f"  - Tempo            : {info['duracao_segundos']}s")
+            return 0
+
         if args.migrar:
             print(f"[Migrations] Verificando migrations pendentes em '{destino}'...")
             aplicadas = aplicar_migrations_banco(destino)
@@ -122,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.fechamento:
             parser.error(
-                "Informe --fechamento (reconstrução completa), --adicionar-ciclo, --atualizar-equipes ou --migrar."
+                "Informe --fechamento (reconstrução completa), --adicionar-ciclo, --atualizar-equipes, --atualizar-valores ou --migrar."
             )
 
         arq_fech = Path(args.fechamento.strip().strip('"').strip("'")).expanduser()
@@ -131,18 +176,36 @@ def main(argv: list[str] | None = None) -> int:
             if args.equipes
             else None
         )
-        print(f"[1/3] Lendo fechamento de '{arq_fech}'...")
+        arq_val = (
+            Path(args.valores.strip().strip('"').strip("'")).expanduser()
+            if args.valores
+            else None
+        )
+        print(f"[1/3 | {args.contrato}] Lendo fechamento de '{arq_fech}'...")
         if arq_eq:
             print(f"[2/3] Lendo equipes de '{arq_eq}' (aba '{args.aba_equipes}')...")
+        if arq_val and eh_cadastro:
+            print(f"[2B/3] Lendo valores de Cadastro de '{arq_val}' (aba '{args.aba_valores}')...")
         print(f"[3/3] Aplicando migrations (001 + 002) e construindo '{destino}'...")
 
-        info = reconstruir_banco_completo(
-            arq_fech,
-            fonte_equipes=arq_eq,
-            caminho_banco=destino,
-            abas_fechamento=args.abas_fechamento,
-            aba_equipes=args.aba_equipes,
-        )
+        if eh_cadastro:
+            info = reconstruir_banco_cadastro_completo(
+                arq_fech,
+                fonte_equipes=arq_eq,
+                fonte_valores=arq_val,
+                caminho_banco=destino,
+                abas_fechamento=args.abas_fechamento,
+                aba_equipes=args.aba_equipes,
+                aba_valores=args.aba_valores,
+            )
+        else:
+            info = reconstruir_banco_completo(
+                arq_fech,
+                fonte_equipes=arq_eq,
+                caminho_banco=destino,
+                abas_fechamento=args.abas_fechamento,
+                aba_equipes=args.aba_equipes,
+            )
         resumo = info["resumo"]
         print("\nBanco DuckDB (3 tabelas) construído com sucesso!")
         print(f"  - Arquivo          : {info['caminho_banco']} ({info['tamanho_banco_mb']} MB)")

@@ -31,8 +31,16 @@ from core.agente import (
     MODELOS_SUGERIDOS,
     RegistroFerramenta,
     montar_atalhos_executivos,
+    montar_atalhos_executivos_cadastro,
     montar_atalhos_executivos_fte,
     perguntar_ao_agente,
+)
+from dominio.cadastro.banco import (
+    BANCO_CADASTRO_PADRAO_PATH,
+    adicionar_ou_atualizar_ciclo_cadastro,
+    atualizar_valores_servicos_cadastro_planilha,
+    inicializar_banco_cadastro,
+    reconstruir_banco_cadastro_completo,
 )
 from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
@@ -54,14 +62,17 @@ from dominio.corte.banco import (
     sincronizar_mapa_veiculos_para_banco,
 )
 from core.config import (
+    CONFIG_CADASTRO_PADRAO_PATH,
     CONFIG_FTE_PADRAO_PATH,
     CONFIG_PADRAO_PATH,
     MODO_CONTAGEM_LINHAS,
     MODO_CONTAGEM_UNICA,
     VEICULO_PADRAO,
     carregar_config,
+    carregar_config_cadastro,
     carregar_config_fte,
     salvar_config,
+    salvar_config_cadastro,
 )
 from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
@@ -70,6 +81,7 @@ from dominio.fte.banco import (
     resumo_banco_fte,
 )
 from core.contratos import (
+    CONTRATO_CADASTRO,
     CONTRATO_CORTE,
     CONTRATO_FTE,
     listar_contratos,
@@ -191,7 +203,7 @@ def _recarregar_resumo_banco_fte(
         st.session_state["banco_fte_ativo"] = None
 
 
-_PREFIXOS_CHAVES_CONTRATO: tuple[str, ...] = ("mapa_", "aud_", "mon_", "prod_", "fte_")
+_PREFIXOS_CHAVES_CONTRATO: tuple[str, ...] = ("mapa_", "aud_", "mon_", "prod_", "painel_", "fte_")
 _CHAVES_EXATAS_CONTRATO: tuple[str, ...] = (
     "config",
     "config_fte",
@@ -207,6 +219,9 @@ _CHAVES_EXATAS_CONTRATO: tuple[str, ...] = (
     "banco_inicializado",
     "resumo_banco_fte",
     "banco_fte_ativo",
+    "corte_resumo_exec_cache",
+    "cadastro_resumo_exec_cache",
+    "fte_resumo_exec_cache",
     "nav_view_radio",
     "proxima_view_ativa",
     "seletor_contrato_sidebar",
@@ -245,13 +260,20 @@ def _selecionar_contrato(contrato_id: str | None) -> None:
         )
     else:
         if not banco_existe_e_valido(perfil.caminho_banco):
-            inicializar_banco_corte(perfil.caminho_banco, popular_cadastros_padrao=True)
-        st.session_state["config"] = carregar_config(perfil.caminho_config)
+            if perfil.id == CONTRATO_CADASTRO:
+                inicializar_banco_cadastro(perfil.caminho_banco, popular_cadastros_padrao=True)
+            else:
+                inicializar_banco_corte(perfil.caminho_banco, popular_cadastros_padrao=True)
+        st.session_state["config"] = (
+            carregar_config_cadastro(perfil.caminho_config)
+            if perfil.id == CONTRATO_CADASTRO
+            else carregar_config(perfil.caminho_config)
+        )
         _recarregar_resumo_banco(perfil.caminho_banco)
         st.session_state["banco_inicializado"] = True
-        resumo_corte = st.session_state.get("resumo_banco") or {}
+        resumo_base = st.session_state.get("resumo_banco") or {}
         st.session_state["view_ativa"] = (
-            VIEW_CHAT if int(resumo_corte.get("total_linhas", 0)) > 0 else VIEW_PAINEL
+            VIEW_CHAT if int(resumo_base.get("total_linhas", 0)) > 0 else VIEW_PAINEL
         )
 
 
@@ -264,9 +286,16 @@ def _inicializar_estado() -> None:
         st.session_state["modelo_escolhido"] = (os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
 
     contrato_atual = st.session_state.get("contrato_ativo")
-    if contrato_atual == CONTRATO_CORTE:
+    if contrato_atual in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
+        eh_cadastro = contrato_atual == CONTRATO_CADASTRO
+        caminho_db_padrao = BANCO_CADASTRO_PADRAO_PATH if eh_cadastro else BANCO_PADRAO_PATH
+        caminho_cfg_padrao = CONFIG_CADASTRO_PADRAO_PATH if eh_cadastro else CONFIG_PADRAO_PATH
         if "config" not in st.session_state:
-            st.session_state["config"] = carregar_config()
+            st.session_state["config"] = (
+                carregar_config_cadastro(caminho_cfg_padrao)
+                if eh_cadastro
+                else carregar_config(caminho_cfg_padrao)
+            )
         if "mensagens" not in st.session_state:
             st.session_state["mensagens"] = []
         if "interaction_id" not in st.session_state:
@@ -276,15 +305,18 @@ def _inicializar_estado() -> None:
         if "exportacao_pronta" not in st.session_state:
             st.session_state["exportacao_pronta"] = None
         if "banco_inicializado" not in st.session_state:
-            _restaurar_da_nuvem_se_preciso(BANCO_PADRAO_PATH, CONFIG_PADRAO_PATH)
-            if not banco_existe_e_valido(BANCO_PADRAO_PATH):
-                inicializar_banco_corte(BANCO_PADRAO_PATH, popular_cadastros_padrao=True)
-            _recarregar_resumo_banco(BANCO_PADRAO_PATH)
+            _restaurar_da_nuvem_se_preciso(caminho_db_padrao, caminho_cfg_padrao)
+            if not banco_existe_e_valido(caminho_db_padrao):
+                if eh_cadastro:
+                    inicializar_banco_cadastro(caminho_db_padrao, popular_cadastros_padrao=True)
+                else:
+                    inicializar_banco_corte(caminho_db_padrao, popular_cadastros_padrao=True)
+            _recarregar_resumo_banco(caminho_db_padrao)
             st.session_state["banco_inicializado"] = True
         if "view_ativa" not in st.session_state:
-            res_corte = st.session_state.get("resumo_banco") or {}
+            res_base = st.session_state.get("resumo_banco") or {}
             st.session_state["view_ativa"] = (
-                VIEW_CHAT if int(res_corte.get("total_linhas", 0)) > 0 else VIEW_PAINEL
+                VIEW_CHAT if int(res_base.get("total_linhas", 0)) > 0 else VIEW_PAINEL
             )
     elif contrato_atual == CONTRATO_FTE:
         if "config_fte" not in st.session_state:
@@ -347,20 +379,20 @@ def _renderizar_tela_selecao_contrato() -> None:
                 st.subheader(f"{perfil.icone} {perfil.nome}")
                 st.write(perfil.descricao)
 
-                if perfil.id == CONTRATO_CORTE:
+                if perfil.id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
                     if banco_existe_e_valido(perfil.caminho_banco):
-                        res_corte = resumo_banco(perfil.caminho_banco)
-                        if int(res_corte.get("total_linhas", 0)) > 0:
+                        res_base = resumo_banco(perfil.caminho_banco)
+                        if int(res_base.get("total_linhas", 0)) > 0:
                             st.success(
                                 f"🟢 Base ativa • "
-                                f"{_formatar_inteiro(res_corte['total_linhas'])} registros • "
-                                f"{res_corte['total_ciclos']} ciclo(s)"
+                                f"{_formatar_inteiro(res_base['total_linhas'])} registros • "
+                                f"{res_base['total_ciclos']} ciclo(s)"
                             )
                         else:
                             st.info(
                                 f"📋 Cadastros prontos • "
-                                f"{res_corte.get('total_equipes_cadastradas_sheets', 0)} equipes • "
-                                f"{res_corte.get('total_servicos_valores', 0)} serviços — "
+                                f"{res_base.get('total_equipes_cadastradas_sheets', 0)} equipes • "
+                                f"{res_base.get('total_servicos_valores', 0)} serviços — "
                                 f"aguardando carga de ciclos."
                             )
                     else:
@@ -443,7 +475,7 @@ def _renderizar_sidebar(contrato_id: str) -> str:
 
         st.divider()
 
-        if contrato_id == CONTRATO_CORTE:
+        if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
             resumo: dict[str, Any] | None = st.session_state.get("resumo_banco")
             if resumo is not None:
                 st.caption(
@@ -693,15 +725,20 @@ def _renderizar_grade_atalhos(
             st.session_state["pergunta_rapida"] = item["pergunta"]
 
 
-def _renderizar_view_chatbot() -> None:
+def _renderizar_view_chatbot(contrato_id: str = CONTRATO_CORTE) -> None:
     """View 1: Interface focada de chatbot analítico em largura total."""
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
     resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
     banco_ativo_str: str | None = st.session_state["banco_ativo"]
     caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
     chave_api = _obter_chave_api()
     modelo = st.session_state["modelo_escolhido"]
 
-    st.title("💬 Assistente de Produção & Faturamento")
+    st.title(
+        "💬 Assistente de Cadastro & Faturamento"
+        if eh_cadastro
+        else "💬 Assistente de Produção & Faturamento"
+    )
 
     if caminho_banco is None or resumo is None:
         st.info(
@@ -713,7 +750,12 @@ def _renderizar_view_chatbot() -> None:
             st.rerun()
         return
 
-    atalhos_exec, atalhos_vis = montar_atalhos_executivos(resumo.get("ciclos") or [])
+    ciclos_disp = resumo.get("ciclos") or []
+    atalhos_exec, atalhos_vis = (
+        montar_atalhos_executivos_cadastro(ciclos_disp)
+        if eh_cadastro
+        else montar_atalhos_executivos(ciclos_disp)
+    )
     if not st.session_state["mensagens"]:
         with st.container(border=True):
             _renderizar_grade_atalhos(atalhos_exec, atalhos_vis, prefixo_key="home")
@@ -730,15 +772,24 @@ def _renderizar_view_chatbot() -> None:
                 if msg.get("ferramentas"):
                     _renderizar_auditoria(msg["ferramentas"])
 
-    pergunta_usuario = st.chat_input(
-        "Pergunte sobre resumo executivo, comparativo entre ciclos, quedas de produção, CAPEX/OPEX, metas, SLA ou peça um gráfico (barras, linhas, dispersão)..."
+    placeholder_chat = (
+        "Pergunte sobre resumo executivo, metas em R$, faturamento concluído vs. improdutivas (R$ 11,82), Viabilidade/Vistoria, SLA ou peça um gráfico..."
+        if eh_cadastro
+        else "Pergunte sobre resumo executivo, comparativo entre ciclos, quedas de produção, CAPEX/OPEX, metas, SLA ou peça um gráfico (barras, linhas, dispersão)..."
     )
+    pergunta_usuario = st.chat_input(placeholder_chat)
     if not pergunta_usuario and st.session_state["pergunta_rapida"]:
         pergunta_usuario = st.session_state["pergunta_rapida"]
         st.session_state["pergunta_rapida"] = None
 
     if pergunta_usuario:
-        _processar_pergunta(pergunta_usuario, caminho_banco, chave_api, modelo)
+        _processar_pergunta(
+            pergunta_usuario,
+            caminho_banco,
+            chave_api,
+            modelo,
+            contrato_id=contrato_id,
+        )
 
 
 def _renderizar_view_chatbot_fte() -> None:
@@ -802,7 +853,13 @@ def _renderizar_aba_banco(
     resumo: dict[str, Any] | None,
     metadados: dict[str, Any] | None,
     pendencias: dict[str, Any] | None,
+    *,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
+    perfil = obter_contrato(contrato_id)
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    destino_banco = perfil.caminho_banco
+    destino_config = perfil.caminho_config
     banco_pronto = caminho_banco is not None and resumo is not None
 
     if storage_nuvem_habilitado():
@@ -813,9 +870,9 @@ def _renderizar_aba_banco(
             if st.button("☁️ Salvar backup agora", width="stretch", disabled=not banco_pronto):
                 with st.spinner("Enviando backup para o Supabase Storage..."):
                     try:
-                        res_up = enviar_arquivo_para_nuvem(BANCO_PADRAO_PATH)
-                        if CONFIG_PADRAO_PATH.exists():
-                            enviar_arquivo_para_nuvem(CONFIG_PADRAO_PATH)
+                        res_up = enviar_arquivo_para_nuvem(destino_banco)
+                        if destino_config.exists():
+                            enviar_arquivo_para_nuvem(destino_config)
                     except Exception as exc:
                         st.error(f"Erro no backup em nuvem: {exc}")
                     else:
@@ -837,7 +894,10 @@ def _renderizar_aba_banco(
         with st.container(border=True):
             st.subheader("➕ Adicionar Novo Ciclo")
             st.caption(
-                "Importa um novo ciclo (`.xlsx` ou `.csv`) preservando o histórico "
+                "Importa um novo ciclo (`.xlsx` ou `.csv`, inclusive com aba `'Base'`) preservando o histórico "
+                "e aplicando as regras de equipes e preços."
+                if eh_cadastro
+                else "Importa um novo ciclo (`.xlsx` ou `.csv`) preservando o histórico "
                 "e atualizando equipes e valores automaticamente."
             )
             arq_ciclo = st.file_uploader(
@@ -847,7 +907,7 @@ def _renderizar_aba_banco(
             )
             caminho_ciclo = st.text_input(
                 "Ou caminho local do arquivo",
-                placeholder=r"Ex.: C:\...\ciclo_11.xlsx",
+                placeholder=r"Ex.: C:\...\medicao_cadastro.xlsx" if eh_cadastro else r"Ex.: C:\...\ciclo_11.xlsx",
                 key="path_novo_ciclo",
             )
             if st.button(
@@ -866,15 +926,20 @@ def _renderizar_aba_banco(
                 else:
                     with st.spinner("Importando novo ciclo..."):
                         try:
-                            info = adicionar_ou_atualizar_ciclo_fechamento(
+                            fn_ciclo = (
+                                adicionar_ou_atualizar_ciclo_cadastro
+                                if eh_cadastro
+                                else adicionar_ou_atualizar_ciclo_fechamento
+                            )
+                            info = fn_ciclo(
                                 fonte,
-                                caminho_banco=BANCO_PADRAO_PATH,
+                                caminho_banco=destino_banco,
                                 nome_arquivo=arq_ciclo.name if arq_ciclo else None,
                             )
                         except Exception as exc:
                             st.error(f"Erro ao carregar ciclo: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
+                            _recarregar_resumo_banco(destino_banco, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"Ciclo(s) {info['ciclos_carregados']} carregado(s) em "
@@ -921,13 +986,13 @@ def _renderizar_aba_banco(
                         try:
                             info = atualizar_equipes_banco(
                                 fonte,
-                                caminho_banco=BANCO_PADRAO_PATH,
+                                caminho_banco=destino_banco,
                                 nome_arquivo=arq_eq.name if arq_eq else None,
                             )
                         except Exception as exc:
                             st.error(f"Erro ao atualizar equipes: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
+                            _recarregar_resumo_banco(destino_banco, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"{info['total_equipes']} equipes atualizadas em {info['duracao_segundos']}s!"
@@ -938,32 +1003,45 @@ def _renderizar_aba_banco(
         with st.container(border=True):
             st.subheader("🔄 Recarregar Base Completa")
             st.caption(
-                "Substitui toda a base atual reimportando a planilha completa de fechamento "
-                "(e opcionalmente a de equipes; se omitida, mantém os cadastros padrão)."
+                "Substitui toda a base atual reimportando a planilha completa de medição/fechamento "
+                "(aceita abas numéricas, aba `'Base'`, 41 ou 46 colunas)."
             )
             arq_reconst_bf = st.file_uploader(
-                "Upload da base de fechamento (.xlsx)",
+                "Upload da base de fechamento/medição (.xlsx)",
                 type=["xlsx"],
                 key="upload_reconst_bf",
             )
             arq_reconst_vi = st.file_uploader(
-                "Upload de equipes — 'Códigos TOA' (.xlsx, opcional)",
+                "Upload de equipes / valores — 'Códigos TOA' (.xlsx, opcional)",
                 type=["xlsx"],
                 key="upload_reconst_vi",
             )
+            arq_reconst_val_cad = (
+                st.file_uploader(
+                    "Upload de valores de Cadastro — aba 'Cadastro' (.xlsx, opcional)",
+                    type=["xlsx"],
+                    key="upload_reconst_val_cad",
+                )
+                if eh_cadastro
+                else None
+            )
             padrao_bf = (
-                str(RAIZ_PROJETO / "base_fechamento.xlsx")
-                if (RAIZ_PROJETO / "base_fechamento.xlsx").exists()
-                else ""
+                ""
+                if eh_cadastro
+                else (
+                    str(RAIZ_PROJETO / "base_fechamento.xlsx")
+                    if (RAIZ_PROJETO / "base_fechamento.xlsx").exists()
+                    else ""
+                )
             )
             padrao_vi = (
                 str(RAIZ_PROJETO / "Valores__Igua.xlsx")
                 if (RAIZ_PROJETO / "Valores__Igua.xlsx").exists()
                 else ""
             )
-            cam_bf = st.text_input("Ou caminho local da base de fechamento (.xlsx)", value=padrao_bf, key="reconst_bf")
+            cam_bf = st.text_input("Ou caminho local da base (.xlsx)", value=padrao_bf, key="reconst_bf")
             cam_vi = st.text_input(
-                "Ou caminho local de equipes — aba 'Códigos TOA' (.xlsx)",
+                "Ou caminho local de equipes/valores (.xlsx)",
                 value=padrao_vi,
                 key="reconst_vi",
             )
@@ -979,22 +1057,37 @@ def _renderizar_aba_banco(
                     else (cam_vi.strip().strip('"').strip("'") or None)
                 )
                 if not fonte_bf:
-                    st.warning("Envie a planilha de fechamento ou informe o caminho local.")
+                    st.warning("Envie a planilha de fechamento/medição ou informe o caminho local.")
                 else:
                     with st.spinner("Carregando base completa..."):
                         try:
-                            info = reconstruir_banco_completo(
-                                fonte_bf,
-                                fonte_equipes=fonte_vi,
-                                caminho_banco=BANCO_PADRAO_PATH,
-                                nome_arquivo_fechamento=arq_reconst_bf.name if arq_reconst_bf else None,
-                                nome_arquivo_equipes=arq_reconst_vi.name if arq_reconst_vi else None,
-                                usar_cadastros_padrao_fallback=True,
-                            )
+                            if eh_cadastro:
+                                fonte_val_cad: Any = (
+                                    BytesIO(arq_reconst_val_cad.getvalue())
+                                    if arq_reconst_val_cad
+                                    else fonte_vi
+                                )
+                                info = reconstruir_banco_cadastro_completo(
+                                    fonte_bf,
+                                    fonte_equipes=fonte_vi,
+                                    fonte_valores=fonte_val_cad,
+                                    caminho_banco=destino_banco,
+                                    nome_arquivo_fechamento=arq_reconst_bf.name if arq_reconst_bf else None,
+                                    nome_arquivo_equipes=arq_reconst_vi.name if arq_reconst_vi else None,
+                                )
+                            else:
+                                info = reconstruir_banco_completo(
+                                    fonte_bf,
+                                    fonte_equipes=fonte_vi,
+                                    caminho_banco=destino_banco,
+                                    nome_arquivo_fechamento=arq_reconst_bf.name if arq_reconst_bf else None,
+                                    nome_arquivo_equipes=arq_reconst_vi.name if arq_reconst_vi else None,
+                                    usar_cadastros_padrao_fallback=True,
+                                )
                         except Exception as exc:
                             st.error(f"Erro ao recarregar base: {exc}")
                         else:
-                            _recarregar_resumo_banco(BANCO_PADRAO_PATH, sincronizar_nuvem=True)
+                            _recarregar_resumo_banco(destino_banco, sincronizar_nuvem=True)
                             _resetar_contexto_ia()
                             st.success(
                                 f"Base recarregada em **{info['duracao_segundos']}s** "
@@ -1111,29 +1204,53 @@ def _renderizar_aba_exportacao(
         )
 
 
-def _renderizar_aba_metas() -> None:
+def _renderizar_aba_metas(*, contrato_id: str = CONTRATO_CORTE) -> None:
+    perfil = obter_contrato(contrato_id)
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
     config_atual: dict[str, Any] = st.session_state["config"]
 
     st.subheader("🎯 Metas por Tipo de Veículo e Critério de Contagem")
-    st.caption("As alterações são aplicadas imediatamente em todo o painel e no assistente.")
+    st.caption(
+        "As alterações são aplicadas imediatamente em todo o painel, relatórios e assistente."
+    )
 
     col1, col2 = st.columns(2)
-    with col1:
-        meta_moto = st.number_input(
-            "Meta Moto (OS concluídas por ciclo)",
-            min_value=0,
-            max_value=100000,
-            step=10,
-            value=int(config_atual["metas"]["Moto"]),
-        )
-    with col2:
-        meta_carro = st.number_input(
-            "Meta Carro (OS concluídas por ciclo)",
-            min_value=0,
-            max_value=100000,
-            step=5,
-            value=int(config_atual["metas"]["Carro"]),
-        )
+    if eh_cadastro:
+        with col1:
+            meta_moto = st.number_input(
+                "Meta Moto (Faturamento R$ por ciclo)",
+                min_value=0.0,
+                max_value=1_000_000.0,
+                step=500.0,
+                value=float(config_atual["metas"]["Moto"]),
+                format="%.2f",
+            )
+        with col2:
+            meta_carro = st.number_input(
+                "Meta Carro (Faturamento R$ por ciclo)",
+                min_value=0.0,
+                max_value=1_000_000.0,
+                step=500.0,
+                value=float(config_atual["metas"]["Carro"]),
+                format="%.2f",
+            )
+    else:
+        with col1:
+            meta_moto = st.number_input(
+                "Meta Moto (OS concluídas por ciclo)",
+                min_value=0,
+                max_value=100000,
+                step=10,
+                value=int(config_atual["metas"]["Moto"]),
+            )
+        with col2:
+            meta_carro = st.number_input(
+                "Meta Carro (OS concluídas por ciclo)",
+                min_value=0,
+                max_value=100000,
+                step=5,
+                value=int(config_atual["metas"]["Carro"]),
+            )
 
     rotulos_modo = {
         MODO_CONTAGEM_UNICA: "OS únicas por ciclo (sem contar repetições)",
@@ -1149,10 +1266,15 @@ def _renderizar_aba_metas() -> None:
 
     if st.button("Salvar metas e regras", type="primary"):
         nova_config = dict(config_atual)
-        nova_config["metas"] = {"Moto": int(meta_moto), "Carro": int(meta_carro)}
-        nova_config["modo_contagem_os"] = modo_escolhido
-        st.session_state["config"] = salvar_config(nova_config)
-        _sincronizar_com_nuvem_se_ativo(CONFIG_PADRAO_PATH)
+        if eh_cadastro:
+            nova_config["metas"] = {"Moto": float(meta_moto), "Carro": float(meta_carro)}
+            nova_config["modo_contagem_os"] = modo_escolhido
+            st.session_state["config"] = salvar_config_cadastro(nova_config, perfil.caminho_config)
+        else:
+            nova_config["metas"] = {"Moto": int(meta_moto), "Carro": int(meta_carro)}
+            nova_config["modo_contagem_os"] = modo_escolhido
+            st.session_state["config"] = salvar_config(nova_config, perfil.caminho_config)
+        _sincronizar_com_nuvem_se_ativo(perfil.caminho_config)
         st.session_state["exportacao_pronta"] = None
         _resetar_contexto_ia()
         st.success("Metas e regras salvas com sucesso!")
@@ -1161,11 +1283,15 @@ def _renderizar_aba_metas() -> None:
 def _renderizar_aba_precos_e_veiculos(
     caminho_banco: Path | None,
     resumo: dict[str, Any] | None,
+    *,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
     if caminho_banco is None or resumo is None:
         st.info("Carregue a base na aba **Base & Importação** para visualizar preços e equipes.")
         return
 
+    perfil = obter_contrato(contrato_id)
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
     config_atual: dict[str, Any] = st.session_state["config"]
     sub_precos, sub_veiculos = st.tabs(["💰 Tabela de Preços", "🏍️ Equipes & Veículos"])
 
@@ -1175,6 +1301,30 @@ def _renderizar_aba_precos_e_veiculos(
             "alterações feitas aqui (ou vindas de novas bases/ciclos com valor preenchido) atualizam a tabela "
             "para os próximos ciclos, sem modificar o histórico passado."
         )
+        if eh_cadastro:
+            with st.expander("📥 Importar / Atualizar Tabela de Cadastro (Valores__Igua.xlsx)", expanded=False):
+                arq_val_cad = st.file_uploader(
+                    "Planilha de Valores (aba 'Cadastro')",
+                    type=["xlsx"],
+                    key="upload_valores_cadastro_tabela",
+                )
+                if st.button("Importar valores da aba 'Cadastro'", key="btn_importar_val_cad"):
+                    if not arq_val_cad:
+                        st.warning("Selecione a planilha `.xlsx` com a aba `'Cadastro'`.")
+                    else:
+                        try:
+                            info_v = atualizar_valores_servicos_cadastro_planilha(
+                                BytesIO(arq_val_cad.getvalue()),
+                                caminho_banco=caminho_banco,
+                                nome_arquivo=arq_val_cad.name,
+                            )
+                        except Exception as exc:
+                            st.error(f"Erro ao importar tabela de Cadastro: {exc}")
+                        else:
+                            _recarregar_resumo_banco(caminho_banco, sincronizar_nuvem=True)
+                            _resetar_contexto_ia()
+                            st.success(f"{info_v['total_servicos']} serviço(s) atualizados da aba 'Cadastro'!")
+                            st.rerun()
         lista_sv = listar_servicos_valores_banco(caminho_banco)
         if not lista_sv:
             st.info("Nenhum serviço cadastrado.")
@@ -1374,8 +1524,12 @@ def _renderizar_aba_precos_e_veiculos(
 
                 nova_config = dict(st.session_state["config"])
                 nova_config["mapa_veiculos"] = novo_mapa_fallback
-                st.session_state["config"] = salvar_config(nova_config)
-                _sincronizar_com_nuvem_se_ativo(CONFIG_PADRAO_PATH)
+                st.session_state["config"] = (
+                    salvar_config_cadastro(nova_config, perfil.caminho_config)
+                    if eh_cadastro
+                    else salvar_config(nova_config, perfil.caminho_config)
+                )
+                _sincronizar_com_nuvem_se_ativo(perfil.caminho_config)
                 _recarregar_resumo_banco(caminho_banco, sincronizar_nuvem=True)
                 _resetar_contexto_ia()
                 st.success(f"**{total_atualizadas}** equipe(s) atualizada(s) com sucesso!")
@@ -1416,7 +1570,7 @@ def _renderizar_aba_ia() -> None:
         st.success("Histórico de conversa limpo!")
 
 
-def _renderizar_view_painel() -> None:
+def _renderizar_view_painel(contrato_id: str = CONTRATO_CORTE) -> None:
     """View 2: Central completa de indicadores, banco, exportação, metas, preços e IA."""
     resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
     metadados: dict[str, Any] | None = st.session_state["metadados_banco"]
@@ -1445,13 +1599,13 @@ def _renderizar_view_painel() -> None:
 
     abas = st.tabs(nomes_abas)
     with abas[0]:
-        _renderizar_aba_banco(caminho_banco, resumo, metadados, pendencias)
+        _renderizar_aba_banco(caminho_banco, resumo, metadados, pendencias, contrato_id=contrato_id)
     with abas[1]:
         _renderizar_aba_exportacao(caminho_banco, resumo)
     with abas[2]:
-        _renderizar_aba_metas()
+        _renderizar_aba_metas(contrato_id=contrato_id)
     with abas[3]:
-        _renderizar_aba_precos_e_veiculos(caminho_banco, resumo)
+        _renderizar_aba_precos_e_veiculos(caminho_banco, resumo, contrato_id=contrato_id)
     if _eh_modo_dev():
         with abas[4]:
             _renderizar_aba_ia()
@@ -1535,7 +1689,7 @@ def main() -> None:
         return
 
     if view_ativa == VIEW_CHAT:
-        _renderizar_view_chatbot()
+        _renderizar_view_chatbot(contrato_id=contrato_ativo)
     elif view_ativa == VIEW_PRODUCAO:
         banco_ativo_str: str | None = st.session_state["banco_ativo"]
         caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
@@ -1548,6 +1702,7 @@ def main() -> None:
             on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
             on_banco_atualizado=lambda cam: _recarregar_resumo_banco(cam, sincronizar_nuvem=True),
             on_resetar_ia=_resetar_contexto_ia,
+            contrato_id=contrato_ativo,
         )
     elif view_ativa == VIEW_MAPA:
         banco_ativo_str = st.session_state["banco_ativo"]
@@ -1559,6 +1714,7 @@ def main() -> None:
             config_atual=st.session_state["config"],
             on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
             on_voltar_auditoria=lambda: _navegar_para_view(VIEW_AUDITORIA),
+            contrato_id=contrato_ativo,
         )
     elif view_ativa == VIEW_AUDITORIA:
         banco_ativo_str = st.session_state["banco_ativo"]
@@ -1583,9 +1739,10 @@ def main() -> None:
             config_atual=st.session_state["config"],
             on_abrir_configuracoes=lambda: _navegar_para_view(VIEW_PAINEL),
             on_abrir_rota_mapa=_abrir_rota_no_mapa,
+            contrato_id=contrato_ativo,
         )
     else:
-        _renderizar_view_painel()
+        _renderizar_view_painel(contrato_id=contrato_ativo)
 
 
 if __name__ == "__main__":

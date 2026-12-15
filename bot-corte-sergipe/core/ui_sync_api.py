@@ -8,7 +8,14 @@ from typing import Any, Callable
 import pandas as pd
 import streamlit as st
 
-from core.contratos import CONTRATO_CORTE, CONTRATO_FTE, CONTRATOS_VALIDOS, obter_contrato
+from core.contratos import (
+    CONTRATO_CADASTRO,
+    CONTRATO_CORTE,
+    CONTRATO_FTE,
+    CONTRATOS_VALIDOS,
+    obter_contrato,
+)
+from dominio.cadastro.banco import BANCO_CADASTRO_PADRAO_PATH
 from core.resumo_executivo import (
     gerar_resumo_executivo_markdown,
     gerar_resumo_executivo_pdf,
@@ -60,17 +67,32 @@ def renderizar_bloco_resumo_executivo_corte(
     caminho_banco: Path,
     ciclo_sel: str | None,
     config_atual: dict[str, Any],
+    *,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
-    """Bloco sob demanda para exportar o Resumo Executivo de Fechamento do Corte."""
+    """Bloco sob demanda para exportar o Resumo Executivo de Fechamento do Corte ou Cadastro."""
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    rotulo_btn = (
+        "📊 Gerar Resumo Executivo Cadastro (Markdown + PDF)"
+        if eh_cadastro
+        else "📊 Gerar Resumo Executivo (Markdown + PDF)"
+    )
+    chave_cache = "cadastro_resumo_exec_cache" if eh_cadastro else "corte_resumo_exec_cache"
+    chave_btn = "cadastro_btn_gerar_resumo_exec" if eh_cadastro else "corte_btn_gerar_resumo_exec"
+    chave_prefixo = "cadastro_exec" if eh_cadastro else "corte_exec"
+    nome_arq = "resumo_executivo_cadastro" if eh_cadastro else "resumo_executivo_corte"
+
     st.divider()
     st.subheader("📑 Resumo Executivo de Fechamento (Diretoria)")
     st.caption(
-        "Consolida KPIs, metas, faturamento, SLA, comparativo com o ciclo anterior e principais ofensores."
+        "Consolida KPIs, metas financeiras (R$), faturamento, SLA, comparativo e ofensores."
+        if eh_cadastro
+        else "Consolida KPIs, metas, faturamento, SLA, comparativo com o ciclo anterior e principais ofensores."
     )
 
     if st.button(
-        "📊 Gerar Resumo Executivo (Markdown + PDF)",
-        key="corte_btn_gerar_resumo_exec",
+        rotulo_btn,
+        key=chave_btn,
         type="secondary",
     ):
         with st.spinner("Consolidando indicadores executivos..."):
@@ -78,15 +100,16 @@ def renderizar_bloco_resumo_executivo_corte(
                 caminho_banco,
                 ciclo=None if ciclo_sel == "Todos os ciclos" else ciclo_sel,
                 metas_config=config_atual.get("metas"),
+                contrato_id=contrato_id,
             )
-            st.session_state["corte_resumo_exec_cache"] = dados
+            st.session_state[chave_cache] = dados
 
-    dados_cache = st.session_state.get("corte_resumo_exec_cache")
+    dados_cache = st.session_state.get(chave_cache)
     if isinstance(dados_cache, dict) and dados_cache.get("encontrado"):
         _renderizar_downloads_resumo_executivo(
             dados_cache,
-            chave_prefixo="corte_exec",
-            nome_arquivo_base="resumo_executivo_corte",
+            chave_prefixo=chave_prefixo,
+            nome_arquivo_base=nome_arq,
         )
 
 
@@ -131,6 +154,7 @@ def renderizar_aba_sync_api(
     caminho_banco_corte: Path,
     caminho_banco_fte: Path,
     *,
+    caminho_banco_cadastro: Path = BANCO_CADASTRO_PADRAO_PATH,
     on_banco_atualizado: Callable[[], None] | None = None,
 ) -> None:
     """Central de Sincronização Externa e API REST / Web App."""
@@ -155,10 +179,16 @@ def renderizar_aba_sync_api(
                     options=["google_sheets", "pasta_monitorada", "banco_corporativo"],
                 )
             with s3:
+                opcoes_contratos_sync = list(CONTRATOS_VALIDOS)
+                idx_contrato_sync = (
+                    opcoes_contratos_sync.index(contrato_id)
+                    if contrato_id in opcoes_contratos_sync
+                    else 0
+                )
                 contrato_f = st.selectbox(
                     "Contrato destino",
-                    options=[CONTRATO_CORTE, CONTRATO_FTE],
-                    index=0 if contrato_id == CONTRATO_CORTE else 1,
+                    options=opcoes_contratos_sync,
+                    index=idx_contrato_sync,
                     format_func=lambda cid: obter_contrato(cid).nome,
                 )
             origem_f = st.text_input(
@@ -224,6 +254,7 @@ def renderizar_aba_sync_api(
                         sel_fid,
                         caminho_banco_corte=caminho_banco_corte,
                         caminho_banco_fte=caminho_banco_fte,
+                        caminho_banco_cadastro=caminho_banco_cadastro,
                     )
                     if on_banco_atualizado:
                         on_banco_atualizado()
@@ -238,6 +269,7 @@ def renderizar_aba_sync_api(
                 res_all = executar_todas_sincronizacoes(
                     caminho_banco_corte=caminho_banco_corte,
                     caminho_banco_fte=caminho_banco_fte,
+                    caminho_banco_cadastro=caminho_banco_cadastro,
                 )
                 if on_banco_atualizado:
                     on_banco_atualizado()

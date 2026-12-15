@@ -32,6 +32,10 @@ import requests
 import sqlglot
 from sqlglot import exp
 
+from dominio.cadastro.banco import (
+    BANCO_CADASTRO_PADRAO_PATH,
+    adicionar_ou_atualizar_ciclo_cadastro,
+)
 from dominio.corte.banco import (
     BANCO_PADRAO_PATH,
     adicionar_ou_atualizar_ciclo_fechamento,
@@ -41,7 +45,12 @@ from dominio.fte.banco import (
     BANCO_FTE_PADRAO_PATH,
     carregar_arquivos_fte,
 )
-from core.contratos import CONTRATO_CORTE, CONTRATO_FTE, CONTRATOS_VALIDOS
+from core.contratos import (
+    CONTRATO_CADASTRO,
+    CONTRATO_CORTE,
+    CONTRATO_FTE,
+    CONTRATOS_VALIDOS,
+)
 
 from core.config import RAIZ_PROJETO
 SYNC_CONFIG_PADRAO_PATH: Path = RAIZ_PROJETO / "sync_config.json"
@@ -201,8 +210,8 @@ def cadastrar_fonte_sync(
         raise ValueError(f"Contrato inválido: '{contrato_id}'.")
 
     alvo_norm = str(alvo or "fechamento").strip().lower()
-    if cid == CONTRATO_CORTE and alvo_norm not in ALVOS_CORTE_VALIDOS:
-        raise ValueError(f"Alvo inválido para Corte: '{alvo}'. Use 'fechamento' ou 'equipes'.")
+    if cid in {CONTRATO_CORTE, CONTRATO_CADASTRO} and alvo_norm not in ALVOS_CORTE_VALIDOS:
+        raise ValueError(f"Alvo inválido para {cid}: '{alvo}'. Use 'fechamento' ou 'equipes'.")
 
     modo_fte_norm = str(modo_fte or "acumular").strip().lower()
     if modo_fte_norm not in {"acumular", "substituir"}:
@@ -390,6 +399,7 @@ def executar_sincronizacao_fonte(
     caminho: Path | str | None = None,
     caminho_banco_corte: Path | str | None = None,
     caminho_banco_fte: Path | str | None = None,
+    caminho_banco_cadastro: Path | str | None = None,
     forcar: bool = False,
     http_get: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
@@ -406,6 +416,7 @@ def executar_sincronizacao_fonte(
     modo_fte = fonte.get("modo_fte", "acumular")
     db_corte = Path(caminho_banco_corte) if caminho_banco_corte else BANCO_PADRAO_PATH
     db_fte = Path(caminho_banco_fte) if caminho_banco_fte else BANCO_FTE_PADRAO_PATH
+    db_cadastro = Path(caminho_banco_cadastro) if caminho_banco_cadastro else BANCO_CADASTRO_PADRAO_PATH
 
     lote: list[tuple[str, bytes]] = []
     try:
@@ -456,23 +467,30 @@ def executar_sincronizacao_fonte(
             return resultado
 
         detalhes_carga: dict[str, Any]
-        if cid == CONTRATO_CORTE:
+        if cid in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
+            db_destino = db_cadastro if cid == CONTRATO_CADASTRO else db_corte
+            rotulo_contrato = "Cadastro & Vistoria" if cid == CONTRATO_CADASTRO else "Corte & Religação"
             if alvo == "equipes":
                 nome_arq, raw = lote[0]
                 info = atualizar_equipes_banco(
                     BytesIO(raw),
-                    caminho_banco=db_corte,
+                    caminho_banco=db_destino,
                     nome_arquivo=nome_arq,
                 )
                 detalhes_carga = {"total_equipes": info["total_equipes"]}
-                msg = f"{info['total_equipes']} equipe(s) sincronizada(s) em Corte & Religação."
+                msg = f"{info['total_equipes']} equipe(s) sincronizada(s) em {rotulo_contrato}."
             else:
+                fn_ciclo = (
+                    adicionar_ou_atualizar_ciclo_cadastro
+                    if cid == CONTRATO_CADASTRO
+                    else adicionar_ou_atualizar_ciclo_fechamento
+                )
                 total_linhas = 0
                 ciclos_totais: list[str] = []
                 for nome_arq, raw in lote:
-                    info = adicionar_ou_atualizar_ciclo_fechamento(
+                    info = fn_ciclo(
                         BytesIO(raw),
-                        caminho_banco=db_corte,
+                        caminho_banco=db_destino,
                         nome_arquivo=nome_arq,
                     )
                     total_linhas += int(info.get("linhas_inseridas", 0))
@@ -481,7 +499,7 @@ def executar_sincronizacao_fonte(
                     "linhas_inseridas": total_linhas,
                     "ciclos_carregados": ciclos_totais,
                 }
-                msg = f"{total_linhas} registro(s) sincronizado(s) em Corte & Religação ({len(lote)} arquivo(s))."
+                msg = f"{total_linhas} registro(s) sincronizado(s) em {rotulo_contrato} ({len(lote)} arquivo(s))."
         else:
             info_fte = carregar_arquivos_fte(
                 lote,
@@ -539,6 +557,7 @@ def executar_todas_sincronizacoes(
     caminho: Path | str | None = None,
     caminho_banco_corte: Path | str | None = None,
     caminho_banco_fte: Path | str | None = None,
+    caminho_banco_cadastro: Path | str | None = None,
     forcar: bool = False,
     http_get: Callable[[str], bytes] | None = None,
 ) -> list[dict[str, Any]]:
@@ -552,6 +571,7 @@ def executar_todas_sincronizacoes(
                 caminho=caminho,
                 caminho_banco_corte=caminho_banco_corte,
                 caminho_banco_fte=caminho_banco_fte,
+                caminho_banco_cadastro=caminho_banco_cadastro,
                 forcar=forcar,
                 http_get=http_get,
             )

@@ -52,6 +52,7 @@ from dominio.fte.banco import (
 )
 from core.config import META_AGENTE_FTE_PADRAO, MODO_CONTAGEM_UNICA, VEICULO_PADRAO
 from core.contratos import (
+    CONTRATO_CADASTRO,
     CONTRATO_CORTE,
     CONTRATO_FTE,
     descrever_capacidades_ausentes,
@@ -175,6 +176,91 @@ def montar_atalhos_executivos(
                 f"Mostre o tempo médio de atendimento, deslocamento e taxa de SLA por dia da semana "
                 f"no ciclo {ciclo_ultimo} com um gráfico dinâmico."
             ),
+        },
+    ]
+    return atalhos_executivos, atalhos_visuais
+
+
+def montar_atalhos_executivos_cadastro(
+    ciclos: list[str],
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Monta atalhos executivos e operacionais/visuais adaptados ao contrato Cadastro & Vistoria."""
+    ciclo_ultimo = ciclos[-1] if ciclos else "último ciclo"
+    ciclo_anterior = ciclos[-2] if len(ciclos) >= 2 else None
+
+    if ciclo_anterior:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo Cadastro",
+                "pergunta": (
+                    f"Faça um resumo executivo do ciclo {ciclo_ultimo} em Cadastro & Vistoria com OS concluídas, "
+                    f"improdutivas (R$ 11,82), faturamento total, metas em R$, SLA e comparativo frente a {ciclo_anterior}."
+                ),
+            },
+            {
+                "rotulo": "💰 Metas financeiras (R$)",
+                "pergunta": f"Quem bateu e quem não bateu a meta em reais (R$) no ciclo {ciclo_ultimo}?",
+            },
+            {
+                "rotulo": "📋 Produção por tipo de atividade",
+                "pergunta": (
+                    f"Analise a quantidade e o faturamento (R$) por tipo de atividade "
+                    f"(Viabilidade, Serviços Comerciais, Vistoria, Verificação) no ciclo {ciclo_ultimo}."
+                ),
+            },
+            {
+                "rotulo": "🔄 Comparar ciclos",
+                "pergunta": (
+                    f"Compare o ciclo {ciclo_ultimo} com {ciclo_anterior}: produção, faturamento (R$), "
+                    "variação de improdutividade e motivos de não execução."
+                ),
+            },
+        ]
+    else:
+        atalhos_executivos = [
+            {
+                "rotulo": "📊 Resumo executivo Cadastro",
+                "pergunta": (
+                    f"Faça um resumo executivo do ciclo {ciclo_ultimo} em Cadastro & Vistoria com OS concluídas, "
+                    "visitas improdutivas remuneradas (R$ 11,82), faturamento total, metas em R$ e SLA."
+                ),
+            },
+            {
+                "rotulo": "💰 Metas financeiras (R$)",
+                "pergunta": f"Quem bateu e quem não bateu a meta em reais (R$) no ciclo {ciclo_ultimo}?",
+            },
+            {
+                "rotulo": "📋 Produção por tipo de atividade",
+                "pergunta": (
+                    f"Analise a quantidade e o faturamento (R$) por tipo de atividade "
+                    f"(Viabilidade, Serviços Comerciais, Vistoria, Verificação) no ciclo {ciclo_ultimo}."
+                ),
+            },
+            {
+                "rotulo": "🚫 Visitas improdutivas e motivos",
+                "pergunta": (
+                    f"Detalhe as visitas Não Concluído no ciclo {ciclo_ultimo}, os principais motivos "
+                    "de não execução e quanto foi faturado em visitas improdutivas."
+                ),
+            },
+        ]
+
+    atalhos_visuais = [
+        {
+            "rotulo": f"🎯 Gráfico de metas R$ ({ciclo_ultimo})",
+            "pergunta": f"Gere um gráfico de desempenho vs meta em R$ no ciclo {ciclo_ultimo}",
+        },
+        {
+            "rotulo": "💰 Top serviços por faturamento",
+            "pergunta": f"Gere um gráfico com os serviços que mais faturaram no ciclo {ciclo_ultimo}",
+        },
+        {
+            "rotulo": "📌 Produção por atividade",
+            "pergunta": f"Gere um gráfico de produção por tipo_atividade no ciclo {ciclo_ultimo}",
+        },
+        {
+            "rotulo": "🚫 Motivos de improdutiva",
+            "pergunta": f"Gere um gráfico dos principais motivos de não execução no ciclo {ciclo_ultimo}",
         },
     ]
     return atalhos_executivos, atalhos_visuais
@@ -314,6 +400,24 @@ Regras obrigatórias de conduta:
 """
 
 
+SYSTEM_PROMPT_CADASTRO: str = """Você é o assistente analítico operacional do contrato **Cadastro & Vistoria de Consumo (Sergipe)** (atividades: `Viabilidade`, `Serviços Comerciais`, `Vistoria`, `Verificação`).
+
+Regras obrigatórias de conduta:
+1. Responda sempre em português do Brasil, de forma clara, objetiva, amigável e bem organizada (use listas ou tabelas Markdown quando houver várias equipes).
+2. NUNCA invente, estime ou faça contas de cabeça. Para qualquer número, contagem de operadores, faturamento ou avaliação de metas, você DEVE acionar as ferramentas disponíveis.
+3. **Metas Financeiras em R$ (diferença crítica do contrato Cadastro):**
+   - Neste contrato, a meta é medida por **Faturamento (R$) por ciclo e por tipo de veículo** (padrão configurável: **Moto = R$ 10.000,00** e **Carro = R$ 24.000,00**), e NÃO por quantidade fixa de OS.
+   - Ao responder sobre metas (`avaliar_metas` / `consultar_ritmo_diario_equipes`), destaque sempre o faturamento realizado (`valor_total` em R$), a `meta` em R$, o percentual atingido, saldo faltante/excedente em R$, quantidade de OS concluídas, **dias trabalhados** e **média diária (R$/dia e OS/dia)**.
+4. **Regras de Precificação de Cadastro:**
+   - **Serviços Concluídos (`status_norm = 'concluido'`):** precificados conforme a tabela oficial de valores de Cadastro (`servicos_valores` / aba `'Cadastro'`), ou pelo `Valor Item` explícito quando a base futura trouxer essa coluna preenchida. Registros administrativos sem OS/serviço (`Intervalo para almoço`, `DDS`, `Demandas Administrativas`) possuem valor `R$ 0,00`.
+   - **Visitas Improdutivas (`status_norm = 'nao concluido'`):** remuneradas a **R$ 11,82** por visita produtiva, **EXCETO** quando o motivo normalizado for `Inexistência de Rede - Postergar` (que vale **R$ 0,00**).
+5. Ciclos: as ferramentas aceitam formatos exatos (`10/11/2026`), mês/ano (`"novembro de 2026"`, `"11/2026"`) e relativos (`"último ciclo"`, `"ciclo anterior"`). Se o usuário perguntar sem informar ciclo, consulte `listar_ciclos`; se houver apenas 1 ciclo na base, consulte-o automaticamente e deixe explícito qual ciclo foi analisado.
+6. Faturamento e pendências: use `consultar_faturamento` para detalhar valor concluído vs. valor em visitas improdutivas e top serviços/equipes, formatando sempre em `R$ 1.234,56`. Use `consultar_pendencias_cadastro` para verificar equipes ou serviços sem preço.
+7. Gráficos e Comparativos: use `gerar_grafico` (ex.: `metas_equipes` já avalia metas financeiras em R$, `faturamento_por_servico`, `producao_por_dimensao`, `motivos_nao_execucao`, `comparativo_ciclos`) e `gerar_grafico_dinamico` para recortes ad-hoc em DuckDB SQL.
+8. **Segurança e LGPD inegociáveis (`consultar_sql_analitico`):** consulte EXCLUSIVAMENTE `vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e `vw_pendencias_cadastro` com `SELECT` / `WITH ... SELECT`. NUNCA acesse `fechamento` nem colunas pessoais de moradores (`nome_morador`, `endereco`, `matricula_unidade_comercial`, `hidrometro`, `referencia`, `coordenada_x`, `coordenada_y`, `parecer`, `historico_movimentacao`). Use sempre `SUM(valor_final)` para faturamento oficial.
+"""
+
+
 @dataclass
 class RegistroFerramenta:
     """Registro de auditoria de uma chamada de ferramenta executada localmente."""
@@ -322,6 +426,24 @@ class RegistroFerramenta:
     argumentos: dict[str, Any]
     resultado: dict[str, Any]
     erro: bool = False
+
+
+SYSTEM_PROMPT_CADASTRO: str = """Você é o assistente analítico operacional do contrato **Cadastro & Vistoria de Consumo (Sergipe)** (atividades: `Viabilidade`, `Serviços Comerciais`, `Vistoria`, `Verificação`).
+
+Regras obrigatórias de conduta:
+1. Responda sempre em português do Brasil, de forma clara, objetiva, amigável e bem organizada (use listas ou tabelas Markdown quando houver várias equipes).
+2. NUNCA invente, estime ou faça contas de cabeça. Para qualquer número, contagem de operadores, faturamento ou avaliação de metas, você DEVE acionar as ferramentas disponíveis.
+3. **Metas Financeiras em R$ (diferença crítica do contrato Cadastro):**
+   - Neste contrato, a meta é medida por **Faturamento (R$) por ciclo e por tipo de veículo** (padrão configurável: **Moto = R$ 10.000,00** e **Carro = R$ 24.000,00**), e NÃO por quantidade fixa de OS.
+   - Ao responder sobre metas (`avaliar_metas` / `consultar_ritmo_diario_equipes`), destaque sempre o faturamento realizado (`valor_total` em R$), a `meta` em R$, o percentual atingido, saldo faltante/excedente em R$, quantidade de OS concluídas, **dias trabalhados** e **média diária (R$/dia e OS/dia)**.
+4. **Regras de Precificação de Cadastro:**
+   - **Serviços Concluídos (`status_norm = 'concluido'`):** precificados conforme a tabela oficial de valores de Cadastro (`servicos_valores` / aba `'Cadastro'`), ou pelo `Valor Item` explícito quando a base futura trouxer essa coluna preenchida. Registros administrativos sem OS/serviço (`Intervalo para almoço`, `DDS`, `Demandas Administrativas`) possuem valor `R$ 0,00`.
+   - **Visitas Improdutivas (`status_norm = 'nao concluido'`):** remuneradas a **R$ 11,82** por visita produtiva, **EXCETO** quando o motivo normalizado for `Inexistência de Rede - Postergar` (que vale **R$ 0,00**).
+5. Ciclos: as ferramentas aceitam formatos exatos (`10/11/2026`), mês/ano (`"novembro de 2026"`, `"11/2026"`) e relativos (`"último ciclo"`, `"ciclo anterior"`). Se o usuário perguntar sem informar ciclo, consulte `listar_ciclos`; se houver apenas 1 ciclo na base, consulte-o automaticamente e deixe explícito qual ciclo foi analisado.
+6. Faturamento e pendências: use `consultar_faturamento` para detalhar valor concluído vs. valor em visitas improdutivas e top serviços/equipes, formatando sempre em `R$ 1.234,56`. Use `consultar_pendencias_cadastro` para verificar equipes ou serviços sem preço.
+7. Gráficos e Comparativos: use `gerar_grafico` (ex.: `metas_equipes` já avalia metas financeiras em R$, `faturamento_por_servico`, `producao_por_dimensao`, `motivos_nao_execucao`, `comparativo_ciclos`) e `gerar_grafico_dinamico` para recortes ad-hoc em DuckDB SQL.
+8. **Segurança e LGPD inegociáveis (`consultar_sql_analitico`):** consulte EXCLUSIVAMENTE `vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e `vw_pendencias_cadastro` com `SELECT` / `WITH ... SELECT`. NUNCA acesse `fechamento` nem colunas pessoais de moradores (`nome_morador`, `endereco`, `matricula_unidade_comercial`, `hidrometro`, `referencia`, `coordenada_x`, `coordenada_y`, `parecer`, `historico_movimentacao`). Use sempre `SUM(valor_final)` para faturamento oficial.
+"""
 
 
 @dataclass
@@ -817,9 +939,13 @@ def _construir_executores(
     graficos_gerados: list[EspecificacaoGrafico],
     df: pd.DataFrame | None = None,
     caminho_banco: Path | str | None = None,
+    tipo_meta: str = "os",
 ) -> dict[str, Callable[..., dict[str, Any]]]:
     """Cria o mapa de funções locais vinculadas ao banco DuckDB (preferido) ou DataFrame."""
-    metas = config.get("metas", {"Moto": 500, "Carro": 60})
+    metas = config.get(
+        "metas",
+        {"Moto": 10000, "Carro": 24000} if tipo_meta == "faturamento" else {"Moto": 500, "Carro": 60},
+    )
     mapa_veiculos = config.get("mapa_veiculos", {})
     veiculo_padrao = config.get("veiculo_padrao", VEICULO_PADRAO)
     deduplicar_os = config.get("modo_contagem_os", MODO_CONTAGEM_UNICA) == MODO_CONTAGEM_UNICA
@@ -846,6 +972,7 @@ def _construir_executores(
             ciclo_base=ciclo_base,
             ciclo_comparado=ciclo_comparado,
             metrica_comparativo=metrica_comparativo,
+            tipo_meta=tipo_meta,
         )
         if spec is not None:
             graficos_gerados.append(spec)
@@ -913,6 +1040,7 @@ def _construir_executores(
                 mapa_veiculos=mapa_veiculos,
                 veiculo_padrao=veiculo_padrao,
                 deduplicar_os=deduplicar_os,
+                tipo_meta=tipo_meta,
             ),
             "consultar_faturamento": lambda ciclo=None, top_n=10: consultar_faturamento_banco(
                 caminho_banco,
@@ -941,6 +1069,7 @@ def _construir_executores(
                         deduplicar_os=deduplicar_os,
                         top_n=top_n,
                         ordenar_por=ordenar_por,
+                        tipo_meta=tipo_meta,
                     )
                 )
             ),
@@ -1418,6 +1547,8 @@ def obter_configuracao_agente_contrato(contrato_id: str) -> tuple[str, list[dict
     cid = validar_contrato_id(contrato_id)
     if cid == CONTRATO_FTE:
         return SYSTEM_PROMPT_FTE, DECLARACOES_FERRAMENTAS_FTE
+    if cid == CONTRATO_CADASTRO:
+        return SYSTEM_PROMPT_CADASTRO, DECLARACOES_FERRAMENTAS
     return SYSTEM_PROMPT, DECLARACOES_FERRAMENTAS
 
 
@@ -1664,6 +1795,7 @@ def perguntar_ao_agente(
             graficos_gerados=graficos_gerados,
             df=df,
             caminho_banco=caminho_banco,
+            tipo_meta="faturamento" if contrato_valido == CONTRATO_CADASTRO else "os",
         )
 
     entrada_atual: Any = pergunta.strip()
