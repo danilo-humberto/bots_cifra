@@ -794,7 +794,8 @@ def _processar_linhas_aba_fechamento(rows: list[list[Any]], aba_nome: str) -> pd
     idx_por_col = {col: idx for idx, col in mapa_cols.items()}
     # Opção A: quando a planilha já possui a coluna Valor Item (ciclo fechado),
     # células em branco representam R$ 0,00 (não cobrável/glosado); quando a coluna
-    # NÃO existe no arquivo (ciclo futuro), fica None para a view puxar da tabela de preços.
+    # NÃO existe no arquivo (ciclo futuro), segue como None no DataFrame para que
+    # `_inserir_fechamento` carimbe e congele o preço vigente de `servicos_valores`.
     tem_coluna_valor = "valor_item" in idx_por_col
 
     for r in rows[1:]:
@@ -938,10 +939,40 @@ def extrair_servicos_valores_do_fechamento(df_fechamento: pd.DataFrame) -> pd.Da
 # Persistência Atômica (Reconstrução Completa e Cargas Incrementais)
 # -----------------------------------------------------------------------------
 def _inserir_fechamento(con: duckdb.DuckDBPyConnection, df_fech: pd.DataFrame) -> None:
-    cols_sql = ", ".join(_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS)
+    if df_fech.empty:
+        return
+    cols_seguras = [_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS]
+    cols_sql = ", ".join(cols_seguras)
+    select_exprs = [
+        (
+            """COALESCE(
+                CAST(t.valor_item AS DECIMAL(12, 4)),
+                CASE
+                    WHEN t._status_norm = 'concluido'     THEN CAST(sv.valor_concluido AS DECIMAL(12, 4))
+                    WHEN t._status_norm = 'nao concluido' THEN CAST(COALESCE(sv.valor_nao_concluido, 0.00) AS DECIMAL(12, 4))
+                    ELSE CAST(0.00 AS DECIMAL(12, 4))
+                END
+            ) AS valor_item"""
+            if c == "valor_item"
+            else f"t.{_identificador_sql_seguro(c)}"
+        )
+        for c in COLUNAS_FECHAMENTO_COMPLETAS
+    ]
+    select_sql = ",\n            ".join(select_exprs)
     con.register("_tmp_fechamento", df_fech[list(COLUNAS_FECHAMENTO_COMPLETAS)])
-    con.execute(f"INSERT INTO {TABELA_FECHAMENTO} ({cols_sql}) SELECT {cols_sql} FROM _tmp_fechamento")
-    con.unregister("_tmp_fechamento")
+    try:
+        con.execute(
+            f"""
+            INSERT INTO {TABELA_FECHAMENTO} ({cols_sql})
+            SELECT
+                {select_sql}
+            FROM _tmp_fechamento AS t
+            LEFT JOIN {TABELA_SERVICOS} AS sv
+                ON t._descricao_servico_norm = sv.descricao_servico_norm
+            """
+        )
+    finally:
+        con.unregister("_tmp_fechamento")
 
 
 def _inserir_equipes(con: duckdb.DuckDBPyConnection, df_eq: pd.DataFrame) -> None:
@@ -967,6 +998,7 @@ def _inserir_servicos(
     df_sv: pd.DataFrame,
     *,
     ignorar_existentes: bool = False,
+    atualizar_existentes: bool = False,
 ) -> None:
     if df_sv.empty:
         return
@@ -981,10 +1013,58 @@ def _inserir_servicos(
         "ativo",
     ]
     cols_sql = ", ".join(cols)
-    verbo = "INSERT OR IGNORE INTO" if ignorar_existentes else "INSERT INTO"
+    cols_insert_sql = ", ".join([*cols, "atualizado_em"])
     con.register("_tmp_servicos", df_sv[cols])
-    con.execute(f"{verbo} {TABELA_SERVICOS} ({cols_sql}) SELECT {cols_sql} FROM _tmp_servicos")
-    con.unregister("_tmp_servicos")
+    try:
+        if atualizar_existentes:
+            con.execute(
+                f"""
+                INSERT INTO {TABELA_SERVICOS} ({cols_insert_sql})
+                SELECT
+                    descricao_servico_norm,
+                    codigo_servico,
+                    descricao_servico,
+                    tipo_atividade_ref,
+                    CAST(valor_concluido AS DECIMAL(12, 2)),
+                    CAST(valor_nao_concluido AS DECIMAL(12, 2)),
+                    CAST(possui_valor_variavel AS BOOLEAN),
+                    CAST(ativo AS BOOLEAN),
+                    CURRENT_TIMESTAMP
+                FROM _tmp_servicos
+                ON CONFLICT (descricao_servico_norm) DO UPDATE SET
+                    codigo_servico = COALESCE(EXCLUDED.codigo_servico, {TABELA_SERVICOS}.codigo_servico),
+                    tipo_atividade_ref = COALESCE(EXCLUDED.tipo_atividade_ref, {TABELA_SERVICOS}.tipo_atividade_ref),
+                    valor_concluido = CASE
+                        WHEN EXCLUDED.valor_concluido IS NOT NULL
+                             AND (
+                                 EXCLUDED.valor_concluido > 0
+                                 OR {TABELA_SERVICOS}.valor_concluido IS NULL
+                                 OR {TABELA_SERVICOS}.valor_concluido = 0
+                             )
+                        THEN EXCLUDED.valor_concluido
+                        ELSE {TABELA_SERVICOS}.valor_concluido
+                    END,
+                    valor_nao_concluido = CASE
+                        WHEN EXCLUDED.valor_nao_concluido IS NOT NULL
+                             AND (
+                                 EXCLUDED.valor_nao_concluido > 0
+                                 OR {TABELA_SERVICOS}.valor_nao_concluido IS NULL
+                                 OR {TABELA_SERVICOS}.valor_nao_concluido = 0
+                             )
+                        THEN EXCLUDED.valor_nao_concluido
+                        ELSE {TABELA_SERVICOS}.valor_nao_concluido
+                    END,
+                    possui_valor_variavel = ({TABELA_SERVICOS}.possui_valor_variavel OR EXCLUDED.possui_valor_variavel),
+                    atualizado_em = EXCLUDED.atualizado_em
+                """
+            )
+        else:
+            verbo = "INSERT OR IGNORE INTO" if ignorar_existentes else "INSERT INTO"
+            con.execute(
+                f"{verbo} {TABELA_SERVICOS} ({cols_sql}) SELECT {cols_sql} FROM _tmp_servicos"
+            )
+    finally:
+        con.unregister("_tmp_servicos")
 
 
 def _registrar_carga(
@@ -1149,7 +1229,7 @@ def reconstruir_banco_completo(
             _inserir_equipes(con, df_equipes)
             if usar_cadastros_padrao_fallback and SERVICOS_VALORES_CORTE_PADRAO:
                 _inserir_servicos(con, pd.DataFrame(SERVICOS_VALORES_CORTE_PADRAO))
-                _inserir_servicos(con, df_servicos, ignorar_existentes=True)
+                _inserir_servicos(con, df_servicos, atualizar_existentes=True)
             else:
                 _inserir_servicos(con, df_servicos)
             _inserir_fechamento(con, df_fechamento)
@@ -1224,8 +1304,12 @@ def adicionar_ou_atualizar_ciclo_fechamento(
     """Adiciona (ou substitui) um ou mais ciclos no banco DuckDB preservando o restante do histórico.
 
     Os novos registros já passam automaticamente a cruzar com `equipes` e `servicos_valores`.
-    Se o novo ciclo trouxer serviços inéditos, eles são inseridos em `servicos_valores`
-    sem sobrescrever os preços já cadastrados.
+    Quando o arquivo não traz `Valor Item`, o preço vigente em `servicos_valores` é carimbado
+    e congelado diretamente na linha (`fechamento.valor_item`) no momento da carga, blindando
+    o passado contra edições futuras na tabela de preços.
+    Se o novo ciclo trouxer serviços inéditos, eles são adicionados em `servicos_valores`; se um
+    serviço já existente vier com novo valor preenchido (`> 0`), a tabela `servicos_valores` é
+    atualizada para os próximos ciclos, sem alterar os ciclos passados já carregados.
     """
     inicio = time.perf_counter()
     origem_nome = (
@@ -1246,8 +1330,8 @@ def adicionar_ou_atualizar_ciclo_fechamento(
         try:
             for ch in chaves_ciclos:
                 con.execute(f"DELETE FROM {TABELA_FECHAMENTO} WHERE _ciclo_norm = ?", [ch])
+            _inserir_servicos(con, df_sv_novos, atualizar_existentes=True)
             _inserir_fechamento(con, df_novo)
-            _inserir_servicos(con, df_sv_novos, ignorar_existentes=True)
             _registrar_carga(
                 con,
                 tabela_destino=TABELA_FECHAMENTO,
@@ -1319,7 +1403,11 @@ def atualizar_valores_servicos_banco(
     registros: list[dict[str, Any]],
     caminho_banco: Path | str = BANCO_PADRAO_PATH,
 ) -> int:
-    """Atualiza `valor_concluido` e `valor_nao_concluido` editados na interface."""
+    """Atualiza `valor_concluido` e `valor_nao_concluido` editados na interface.
+
+    Altera apenas a tabela `servicos_valores` (válido para os próximos ciclos importados
+    sem coluna `Valor Item`), sem modificar retroativamente o histórico em `fechamento`.
+    """
     atualizados = 0
     with _usar_conexao(caminho_banco, read_only=False) as con:
         con.execute("BEGIN TRANSACTION")

@@ -295,22 +295,65 @@ def test_carga_incremental_ciclo_novo_puxa_equipes_e_precos_automaticamente(tmp_
     assert fat_nov["valor_nao_concluido"] == 13.37
     assert fat_nov["valor_total"] == 39.37
 
+    # Garante que `valor_item` foi carimbado diretamente na linha no momento da carga
+    con_check = duckdb.connect(str(banco), read_only=True)
+    try:
+        valores_nov = con_check.execute(
+            f"SELECT valor_item FROM {TABELA_FECHAMENTO} WHERE ciclo = '10/11/2026' ORDER BY ordem_servico"
+        ).fetchall()
+    finally:
+        con_check.close()
+    assert [round(float(r[0]), 2) for r in valores_nov] == [26.0, 13.37]
+
     ops_nov = contar_operadores_banco(banco, ciclo="10/11/2026")
     assert ops_nov["operadores"] == ["JOÃO DA MOTO", "MARIA DO CARRO"]
 
-    # Testa edição de preço na tabela servicos_valores refletindo imediatamente no ciclo futuro
+    # Testa edição de preço na tabela servicos_valores: NÃO reflete no ciclo 11 já carregado
     servs = listar_servicos_valores_banco(banco)
     sv_513902 = next(s for s in servs if s["codigo_servico"] == "513902")
     atualizar_valores_servicos_banco(
         [{"descricao_servico_norm": sv_513902["descricao_servico_norm"], "valor_concluido": 30.0, "valor_nao_concluido": 15.0}],
         caminho_banco=banco,
     )
-    fat_nov_atualizado = consultar_faturamento_banco(banco, ciclo="10/11/2026")
-    assert fat_nov_atualizado["valor_total"] == 45.0
+    fat_nov_apos_edicao = consultar_faturamento_banco(banco, ciclo="10/11/2026")
+    assert fat_nov_apos_edicao["valor_total"] == 39.37
 
-    # E garante que o ciclo histórico 10/07/2026 preservou o valor_item original!
+    # Mas um próximo ciclo '12' SEM Valor Item importado após a edição já carimba os novos preços!
+    ciclo_12_xlsx = tmp_path / "ciclo_12.xlsx"
+    df_12 = pd.DataFrame(
+        [
+            {
+                "data": "15/12/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "4001",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/12/2026",
+            },
+            {
+                "data": "16/12/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "4002",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER109T",
+                "ciclo": "10/12/2026",
+            },
+        ]
+    )
+    df_12.to_excel(ciclo_12_xlsx, sheet_name="12", index=False, engine="openpyxl")
+
+    res_inc_12 = adicionar_ou_atualizar_ciclo_fechamento(ciclo_12_xlsx, caminho_banco=banco)
+    assert res_inc_12["ciclos_carregados"] == ["10/12/2026"]
+
+    fat_dez = consultar_faturamento_banco(banco, ciclo="10/12/2026")
+    assert fat_dez["valor_concluido"] == 30.0
+    assert fat_dez["valor_nao_concluido"] == 15.0
+    assert fat_dez["valor_total"] == 45.0
+
+    # E garante que ambos os ciclos anteriores (10/07 e 10/11) permaneceram congelados!
+    assert consultar_faturamento_banco(banco, ciclo="10/11/2026")["valor_total"] == 39.37
     assert consultar_faturamento_banco(banco, ciclo="10/07/2026")["valor_total"] == 67.37
-    assert obter_metadados_banco(banco)["total_linhas"] == 7
+    assert obter_metadados_banco(banco)["total_linhas"] == 9
     assert len(listar_equipes_banco(banco)) == 2
 
 
@@ -527,4 +570,332 @@ def test_reconstruir_banco_com_fallback_preserva_cadastros_padrao(tmp_path) -> N
     assert info["total_linhas_fechamento"] == 5
     assert len(listar_equipes_banco(banco)) == len(EQUIPES_CORTE_PADRAO)
     assert len(listar_servicos_valores_banco(banco)) >= len(SERVICOS_VALORES_CORTE_PADRAO)
+
+
+def test_carimbo_preco_na_carga_blinda_passado_e_mantem_pendencia(tmp_path) -> None:
+    """Garante o carimbo na carga para improdutiva sem preço, cancelada, pendência e reimportação."""
+    base_xlsx = tmp_path / "base_carimbo.xlsx"
+    ciclo_novo_xlsx = tmp_path / "ciclo_sem_valor.xlsx"
+    banco = tmp_path / "carimbo.duckdb"
+
+    df_base = pd.DataFrame(
+        [
+            {
+                "data": "10/08/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "5001",
+                "descricao_servico": "513902 - SUSPENSÃO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/08/2026",
+                "Valor Item": 26.00,
+            },
+            {
+                "data": "10/08/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "5002",
+                "descricao_servico": "513403 - RELIGAÇÃO SEM COBRANÇA",
+                "equipe": "SER108T",
+                "ciclo": "10/08/2026",
+                "Valor Item": 28.00,
+            },
+        ]
+    )
+    df_base.to_excel(base_xlsx, sheet_name="8", index=False, engine="openpyxl")
+    reconstruir_banco_completo(base_xlsx, caminho_banco=banco)
+
+    # Importa ciclo 10/11/2026 SEM coluna Valor Item cobrindo os 4 casos de borda
+    df_11 = pd.DataFrame(
+        [
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "6001",
+                "descricao_servico": "513902 - SUSPENSÃO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+            },
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "6002",
+                "descricao_servico": "513403 - RELIGAÇÃO SEM COBRANÇA",  # valor_nao_concluido=None -> carimba 0.00
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+            },
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Cancelado",
+                "ordem_servico": "6003",
+                "descricao_servico": "513902 - SUSPENSÃO CAVALETE",  # Cancelado -> carimba 0.00
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+            },
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "6004",
+                "descricao_servico": "999999 - SERVIÇO INÉDITO SEM PREÇO",  # Concluído sem preço -> NULL (pendência)
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+            },
+        ]
+    )
+    df_11.to_excel(ciclo_novo_xlsx, sheet_name="11", index=False, engine="openpyxl")
+    adicionar_ou_atualizar_ciclo_fechamento(ciclo_novo_xlsx, caminho_banco=banco)
+
+    con = duckdb.connect(str(banco), read_only=True)
+    try:
+        rows = con.execute(
+            f"""
+            SELECT ordem_servico, valor_item
+            FROM {TABELA_FECHAMENTO}
+            WHERE ciclo = '10/11/2026'
+            ORDER BY ordem_servico
+            """
+        ).fetchall()
+    finally:
+        con.close()
+
+    por_os = {r[0]: (float(r[1]) if r[1] is not None else None) for r in rows}
+    assert por_os["6001"] == 26.0
+    assert por_os["6002"] == 0.0
+    assert por_os["6003"] == 0.0
+    assert por_os["6004"] is None
+
+    pend = consultar_pendencias_cadastro_banco(banco)
+    assert pend["total_servicos_sem_valor"] == 1
+    assert pend["servicos_sem_valor"][0]["chave_norm"] == "999999 - servico inedito sem preco"
+
+    # Editar valor_nao_concluido de 513403 e valor_concluido de 513902 NÃO muda o ciclo 10/11/2026 já carregado
+    servs = {s["codigo_servico"]: s for s in listar_servicos_valores_banco(banco)}
+    atualizar_valores_servicos_banco(
+        [
+            {
+                "descricao_servico_norm": servs["513902"]["descricao_servico_norm"],
+                "valor_concluido": 35.0,
+                "valor_nao_concluido": 13.37,
+            },
+            {
+                "descricao_servico_norm": servs["513403"]["descricao_servico_norm"],
+                "valor_concluido": 28.0,
+                "valor_nao_concluido": 13.37,
+            },
+        ],
+        caminho_banco=banco,
+    )
+    fat_congelado = consultar_faturamento_banco(banco, ciclo="10/11/2026")
+    assert fat_congelado["valor_total"] == 26.0
+    assert fat_congelado["registros_sem_valor"] == 1
+
+    # Reimportar explicitamente o mesmo ciclo sem Valor Item reaplica os preços vigentes atuais
+    adicionar_ou_atualizar_ciclo_fechamento(ciclo_novo_xlsx, caminho_banco=banco)
+    fat_reimportado = consultar_faturamento_banco(banco, ciclo="10/11/2026")
+    assert fat_reimportado["valor_concluido"] == 35.0
+    assert fat_reimportado["valor_nao_concluido"] == 13.37
+    assert fat_reimportado["valor_total"] == 48.37
+
+
+def test_upsert_servicos_valores_em_ciclo_novo_atualiza_tabela_sem_alterar_passado(tmp_path) -> None:
+    """Ciclo com Valor Item adiciona serviços novos, atualiza preços alterados e blinda o passado."""
+    fechamento_xlsx, equipes_xlsx = _criar_planilhas_sinteticas_3_tabelas(tmp_path)
+    banco = tmp_path / "upsert_ciclo.duckdb"
+    reconstruir_banco_completo(fechamento_xlsx, fonte_equipes=equipes_xlsx, caminho_banco=banco)
+
+    # 1. Carrega ciclo 10/11/2026 SEM Valor Item (carimba 26.00 + 13.37 = 39.37)
+    ciclo_11 = tmp_path / "ciclo_11_sem_val.xlsx"
+    pd.DataFrame(
+        [
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7101",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+            },
+            {
+                "data": "11/11/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "7102",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER109T",
+                "ciclo": "10/11/2026",
+            },
+        ]
+    ).to_excel(ciclo_11, sheet_name="11", index=False, engine="openpyxl")
+    adicionar_ou_atualizar_ciclo_fechamento(ciclo_11, caminho_banco=banco)
+    assert consultar_faturamento_banco(banco, ciclo="10/11/2026")["valor_total"] == 39.37
+
+    # 2. Carrega ciclo 10/12/2026 COM Valor Item trazendo preço alterado, serviço novo e célula vazia (0.0)
+    ciclo_12 = tmp_path / "ciclo_12_com_val.xlsx"
+    pd.DataFrame(
+        [
+            {
+                "data": "12/12/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7201",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/12/2026",
+                "Valor Item": 32.00,
+            },
+            {
+                "data": "12/12/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "7202",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER109T",
+                "ciclo": "10/12/2026",
+                "Valor Item": 16.00,
+            },
+            {
+                "data": "12/12/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7203",
+                "descricao_servico": "777001 - SERVIÇO NOVO COM PREÇO",
+                "equipe": "SER108T",
+                "ciclo": "10/12/2026",
+                "Valor Item": 55.00,
+            },
+            {
+                "data": "12/12/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7204",
+                "descricao_servico": "513402 - RELIGAÇÃO CAVALETE",
+                "equipe": "SER109T",
+                "ciclo": "10/12/2026",
+                "Valor Item": None,  # Opção A -> 0.0 na linha, mas NÃO deve zerar 26.00 em servicos_valores!
+            },
+        ]
+    ).to_excel(ciclo_12, sheet_name="12", index=False, engine="openpyxl")
+    adicionar_ou_atualizar_ciclo_fechamento(ciclo_12, caminho_banco=banco)
+
+    servs = {s["codigo_servico"]: s for s in listar_servicos_valores_banco(banco)}
+    assert servs["513902"]["valor_concluido"] == 32.0
+    assert servs["513902"]["valor_nao_concluido"] == 16.0
+    assert servs["777001"]["valor_concluido"] == 55.0
+    assert servs["513402"]["valor_concluido"] == 26.0
+
+    # Passado intacto
+    assert consultar_faturamento_banco(banco, ciclo="10/07/2026")["valor_total"] == 67.37
+    assert consultar_faturamento_banco(banco, ciclo="10/11/2026")["valor_total"] == 39.37
+    assert consultar_faturamento_banco(banco, ciclo="10/12/2026")["valor_total"] == 103.0
+
+    # 3. Ciclo futuro 10/01/2027 SEM Valor Item puxa automaticamente 32.00 + 16.00 + 55.00 = 103.00
+    ciclo_01 = tmp_path / "ciclo_01_sem_val.xlsx"
+    pd.DataFrame(
+        [
+            {
+                "data": "10/01/2027",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7301",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER108T",
+                "ciclo": "10/01/2027",
+            },
+            {
+                "data": "10/01/2027",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "7302",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE",
+                "equipe": "SER109T",
+                "ciclo": "10/01/2027",
+            },
+            {
+                "data": "10/01/2027",
+                "status_atividade": "Concluído",
+                "ordem_servico": "7303",
+                "descricao_servico": "777001 - SERVIÇO NOVO COM PREÇO",
+                "equipe": "SER108T",
+                "ciclo": "10/01/2027",
+            },
+        ]
+    ).to_excel(ciclo_01, sheet_name="1", index=False, engine="openpyxl")
+    adicionar_ou_atualizar_ciclo_fechamento(ciclo_01, caminho_banco=banco)
+
+    assert consultar_faturamento_banco(banco, ciclo="10/01/2027")["valor_total"] == 103.0
+    assert consultar_faturamento_banco(banco, ciclo="10/11/2026")["valor_total"] == 39.37
+
+
+def test_reconstruir_banco_com_fallback_atualiza_precos_alterados_e_adiciona_novos(tmp_path) -> None:
+    """Base geral com fallback atualiza preços alterados em servicos_valores e preserva o passado."""
+    from dominio.corte.cadastros_padrao import SERVICOS_VALORES_CORTE_PADRAO
+
+    base_geral = tmp_path / "base_geral_atualizada.xlsx"
+    banco = tmp_path / "geral_fallback.duckdb"
+
+    df_07 = pd.DataFrame(
+        [
+            {
+                "data": "10/07/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "8101",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE - POR FALTA DE PAGAMENTO",
+                "equipe": "SER108T",
+                "ciclo": "10/07/2026",
+                "Valor Item": 26.00,
+            },
+            {
+                "data": "10/07/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "8102",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE - POR FALTA DE PAGAMENTO",
+                "equipe": "SER108T",
+                "ciclo": "10/07/2026",
+                "Valor Item": 13.37,
+            },
+        ]
+    )
+    df_11 = pd.DataFrame(
+        [
+            {
+                "data": "10/11/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "8201",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE - POR FALTA DE PAGAMENTO",
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+                "Valor Item": 31.50,
+            },
+            {
+                "data": "10/11/2026",
+                "status_atividade": "Não Concluído",
+                "ordem_servico": "8202",
+                "descricao_servico": "513902 - SUSPENSÃO ABASTECIMENTO CAVALETE - POR FALTA DE PAGAMENTO",
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+                "Valor Item": 14.50,
+            },
+            {
+                "data": "10/11/2026",
+                "status_atividade": "Concluído",
+                "ordem_servico": "8203",
+                "descricao_servico": "888001 - SERVIÇO INÉDITO GERAL",
+                "equipe": "SER108T",
+                "ciclo": "10/11/2026",
+                "Valor Item": 49.90,
+            },
+        ]
+    )
+    with pd.ExcelWriter(base_geral, engine="openpyxl") as writer:
+        df_07.to_excel(writer, sheet_name="07", index=False)
+        df_11.to_excel(writer, sheet_name="11", index=False)
+
+    reconstruir_banco_completo(
+        base_geral,
+        fonte_equipes=None,
+        caminho_banco=banco,
+        usar_cadastros_padrao_fallback=True,
+    )
+
+    servs_lista = listar_servicos_valores_banco(banco)
+    assert len(servs_lista) == len(SERVICOS_VALORES_CORTE_PADRAO) + 1
+    servs = {s["codigo_servico"]: s for s in servs_lista}
+    assert servs["513902"]["valor_concluido"] == 31.50
+    assert servs["513902"]["valor_nao_concluido"] == 14.50
+    assert servs["888001"]["valor_concluido"] == 49.90
+
+    # Aba 07 preservou 26.00 + 13.37 = 39.37 e aba 11 somou 31.50 + 14.50 + 49.90 = 95.90
+    assert consultar_faturamento_banco(banco, ciclo="10/07/2026")["valor_total"] == 39.37
+    assert consultar_faturamento_banco(banco, ciclo="10/11/2026")["valor_total"] == 95.90
 

@@ -1171,7 +1171,9 @@ def _renderizar_aba_precos_e_veiculos(
 
     with sub_precos:
         st.caption(
-            "Valores unitários por serviço. Qualquer ajuste salvo aqui é aplicado automaticamente nos próximos ciclos."
+            "Valores unitários por serviço. O preço de cada ciclo é congelado no momento da importação: "
+            "alterações feitas aqui (ou vindas de novas bases/ciclos com valor preenchido) atualizam a tabela "
+            "para os próximos ciclos, sem modificar o histórico passado."
         )
         lista_sv = listar_servicos_valores_banco(caminho_banco)
         if not lista_sv:
