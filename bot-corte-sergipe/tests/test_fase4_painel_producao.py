@@ -380,6 +380,10 @@ def test_resumo_whatsapp_e_pdf_a4_paisagem(tmp_path):
     assert "RESUMO DE PRODUÇÃO & METAS" in wpp_geral
     assert "QUEBRA POR REGIONAL" in wpp_geral
     assert "Metropolitana" in wpp_geral
+    assert "TOP 5 EQUIPES" not in wpp_geral
+    assert "PONTO DE ATENÇÃO" not in wpp_geral
+    assert "TOP 10 PIORES EQUIPES — CARRO" in wpp_geral
+    assert "TOP 10 PIORES EQUIPES — MOTO" in wpp_geral
     assert "Morador Secreto" not in wpp_geral  # Blindagem LGPD
 
     pdf_a4 = gerar_pdf_a4_paisagem(dados_geral)
@@ -398,6 +402,7 @@ def test_resumo_whatsapp_e_pdf_a4_paisagem(tmp_path):
     )
     wpp_uma = gerar_resumo_whatsapp(dados_uma, filtros={"equipes": ["ANA MOTO"]})
     assert "ANA MOTO" in wpp_uma
+    assert "TOP 10 PIORES EQUIPES" not in wpp_uma
     assert "Imóvel fechado" in wpp_uma
     assert "Morador Secreto" not in wpp_uma
 
@@ -405,3 +410,139 @@ def test_resumo_whatsapp_e_pdf_a4_paisagem(tmp_path):
     assert pdf_a4_uma.startswith(b"%PDF-")
     assert b"841.89 595.28" in pdf_a4_uma
     assert b"Morador Secreto" not in pdf_a4_uma
+
+
+def test_resumo_whatsapp_top10_piores_separados_carro_e_moto():
+    equipes_carro = [
+        {
+            "regional": "Metropolitana" if i % 2 == 0 else "Sul",
+            "nome_equipe": f"EQUIPE CARRO {i:02d}",
+            "tipo_veiculo": "Carro",
+            "concluidas": i * 5,
+            "meta": 60,
+            "pct_meta": round((i * 5 / 60) * 100.0, 1),
+            "saldo_meta": max(0, 60 - i * 5),
+            "bateu_meta": (i * 5) >= 60,
+        }
+        for i in range(1, 13)
+    ]
+    equipes_moto = [
+        {
+            "regional": "Norte" if i % 2 == 0 else "Sul",
+            "nome_equipe": f"EQUIPE MOTO {i:02d}",
+            "tipo_veiculo": "Moto",
+            "concluidas": i * 40,
+            "meta": 500,
+            "pct_meta": round((i * 40 / 500) * 100.0, 1),
+            "saldo_meta": max(0, 500 - i * 40),
+            "bateu_meta": (i * 40) >= 500,
+        }
+        for i in range(1, 13)
+    ]
+    # Equipe dividida em duas regionais: 490 + 20 = 510/500 (102,0% -> meta batida)
+    equipe_multi_reg = [
+        {
+            "regional": "Metropolitana",
+            "nome_equipe": "EQUIPE MOTO MULTI",
+            "tipo_veiculo": "Moto",
+            "concluidas": 490,
+            "meta": 500,
+            "pct_meta": 98.0,
+            "saldo_meta": 10,
+            "bateu_meta": False,
+        },
+        {
+            "regional": "Sul",
+            "nome_equipe": "EQUIPE MOTO MULTI",
+            "tipo_veiculo": "Moto",
+            "concluidas": 20,
+            "meta": 500,
+            "pct_meta": 4.0,
+            "saldo_meta": 480,
+            "bateu_meta": False,
+        },
+    ]
+
+    payload = {
+        "ciclo_selecionado": "10/10/2026",
+        "metas_aplicadas": {"Moto": 500, "Carro": 60},
+        "kpis": {
+            "total_os": 5000,
+            "concluidas": 4000,
+            "improdutivas": 1000,
+            "taxa_execucao_pct": 80.0,
+            "sla_pct": 75.0,
+            "faturamento_total": 120000.0,
+            "total_equipes": 25,
+            "equipes_bateram_meta": 2,
+        },
+        "regionais": [],
+        "equipes": equipes_carro + equipes_moto + equipe_multi_reg,
+        "detalhes_equipe_unica": None,
+    }
+
+    wpp = gerar_resumo_whatsapp(payload)
+    assert "TOP 5 EQUIPES" not in wpp
+    assert "PONTO DE ATENÇÃO" not in wpp
+    assert "🚗 *TOP 10 PIORES EQUIPES — CARRO*" in wpp
+    assert "🏍️ *TOP 10 PIORES EQUIPES — MOTO*" in wpp
+
+    bloco_carro = wpp.split("🚗 *TOP 10 PIORES EQUIPES — CARRO*")[1].split(
+        "🏍️ *TOP 10 PIORES EQUIPES — MOTO*"
+    )[0]
+    linhas_carro = [ln for ln in bloco_carro.splitlines() if ln.strip()]
+    assert len(linhas_carro) == 10
+    assert linhas_carro[0].startswith("1. 🔻 *EQUIPE CARRO 01*")
+    assert linhas_carro[-1].startswith("10. 🔻 *EQUIPE CARRO 10*")
+    assert "EQUIPE CARRO 11" not in bloco_carro
+    assert "EQUIPE CARRO 12" not in bloco_carro
+
+    bloco_moto = wpp.split("🏍️ *TOP 10 PIORES EQUIPES — MOTO*")[1].split(
+        "_Gerado via Bot Corte Sergipe"
+    )[0]
+    linhas_moto = [ln for ln in bloco_moto.splitlines() if ln.strip()]
+    assert len(linhas_moto) == 10
+    assert linhas_moto[0].startswith("1. 🔻 *EQUIPE MOTO 01*")
+    assert linhas_moto[-1].startswith("10. 🔻 *EQUIPE MOTO 10*")
+    assert "EQUIPE MOTO 11" not in bloco_moto
+    assert "EQUIPE MOTO 12" not in bloco_moto
+    assert "EQUIPE MOTO MULTI" not in bloco_moto
+
+    # Filtro apenas de Moto -> bloco de Carro não deve aparecer
+    payload_so_moto = dict(payload, equipes=equipes_moto[:3])
+    wpp_so_moto = gerar_resumo_whatsapp(payload_so_moto)
+    assert "TOP 10 PIORES EQUIPES — CARRO" not in wpp_so_moto
+    assert "TOP 10 PIORES EQUIPES — MOTO" in wpp_so_moto
+
+    # Equipes de Carro com meta batida -> exibe selo verde e "meta batida" sem "faltam 0"
+    payload_carros_ok = dict(
+        payload,
+        equipes=[
+            {
+                "regional": "Norte",
+                "nome_equipe": "EQUIPE CARRO TOP 1",
+                "tipo_veiculo": "Carro",
+                "concluidas": 75,
+                "meta": 60,
+                "pct_meta": 125.0,
+                "saldo_meta": 0,
+                "bateu_meta": True,
+            },
+            {
+                "regional": "Sul",
+                "nome_equipe": "EQUIPE CARRO TOP 2",
+                "tipo_veiculo": "Carro",
+                "concluidas": 65,
+                "meta": 60,
+                "pct_meta": 108.3,
+                "saldo_meta": 0,
+                "bateu_meta": True,
+            },
+        ],
+    )
+    wpp_carros_ok = gerar_resumo_whatsapp(payload_carros_ok)
+    assert "TOP 10 PIORES EQUIPES — CARRO" in wpp_carros_ok
+    assert "TOP 10 PIORES EQUIPES — MOTO" not in wpp_carros_ok
+    assert "1. ✅ *EQUIPE CARRO TOP 2* (Sul): 65/60 (108,3%) — meta batida" in wpp_carros_ok
+    assert "2. ✅ *EQUIPE CARRO TOP 1* (Norte): 75/60 (125,0%) — meta batida" in wpp_carros_ok
+    assert "faltam 0" not in wpp_carros_ok

@@ -95,6 +95,93 @@ def _resumo_filtros_texto(dados_painel: dict[str, Any], filtros: dict[str, Any] 
     return " | ".join(partes)
 
 
+def _consolidar_equipes_para_ranking(equipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Consolida equipes que atuaram em múltiplas regionais para evitar distorção no ranking."""
+    grupos: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in equipes:
+        nome = str(item.get("nome_equipe") or "").strip()
+        veiculo_norm = str(item.get("tipo_veiculo") or "").strip().casefold()
+        grupos.setdefault((nome, veiculo_norm), []).append(item)
+
+    consolidadas: list[dict[str, Any]] = []
+    for grupo in grupos.values():
+        primeiro = grupo[0]
+        if len(grupo) == 1:
+            copia = dict(primeiro)
+            copia["regional"] = str(copia.get("regional") or "").strip() or "Sem Regional"
+            consolidadas.append(copia)
+            continue
+
+        concluidas = sum(int(i.get("concluidas", 0) or 0) for i in grupo)
+        meta = max(int(i.get("meta", 0) or 0) for i in grupo)
+        pct_meta = round((concluidas / meta) * 100.0, 1) if meta > 0 else 0.0
+        saldo_meta = max(0, meta - concluidas)
+        bateu_meta = concluidas >= meta if meta > 0 else True
+
+        regionais_unicas: list[str] = []
+        for i in grupo:
+            reg = str(i.get("regional") or "").strip()
+            if reg and reg not in regionais_unicas:
+                regionais_unicas.append(reg)
+
+        consolidadas.append(
+            {
+                "nome_equipe": str(primeiro.get("nome_equipe") or "").strip(),
+                "tipo_veiculo": str(primeiro.get("tipo_veiculo") or "").strip(),
+                "regional": " / ".join(regionais_unicas) if regionais_unicas else "Sem Regional",
+                "concluidas": concluidas,
+                "meta": meta,
+                "pct_meta": pct_meta,
+                "saldo_meta": saldo_meta,
+                "bateu_meta": bateu_meta,
+            }
+        )
+
+    return consolidadas
+
+
+def _formatar_bloco_piores_veiculo(
+    equipes_consolidadas: list[dict[str, Any]],
+    *,
+    tipo_veiculo: str,
+    titulo: str,
+    limite: int = 10,
+) -> list[str]:
+    """Formata o ranking das piores equipes para um tipo de veículo específico."""
+    filtradas = [
+        e
+        for e in equipes_consolidadas
+        if str(e.get("tipo_veiculo") or "").strip().casefold() == tipo_veiculo.casefold()
+    ]
+    if not filtradas:
+        return []
+
+    piores = sorted(
+        filtradas,
+        key=lambda e: (
+            float(e.get("pct_meta", 0.0)),
+            int(e.get("concluidas", 0)),
+            -int(e.get("saldo_meta", 0)),
+            str(e.get("nome_equipe") or ""),
+        ),
+    )[:limite]
+
+    linhas: list[str] = ["", titulo]
+    for idx, e in enumerate(piores, start=1):
+        if e.get("bateu_meta"):
+            linhas.append(
+                f"{idx}. ✅ *{e['nome_equipe']}* ({e['regional']}): "
+                f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])}) — meta batida"
+            )
+        else:
+            linhas.append(
+                f"{idx}. 🔻 *{e['nome_equipe']}* ({e['regional']}): "
+                f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])}) — "
+                f"faltam {_fmt_int(e['saldo_meta'])}"
+            )
+    return linhas
+
+
 # -----------------------------------------------------------------------------
 # 1. Resumo Estruturado para WhatsApp
 # -----------------------------------------------------------------------------
@@ -166,27 +253,23 @@ def gerar_resumo_whatsapp(
                 )
 
         if equipes:
-            top_eq = sorted(equipes, key=lambda e: (-e["pct_meta"], -e["concluidas"]))[:5]
-            linhas.append("")
-            linhas.append("🏆 *TOP 5 EQUIPES (% META)*")
-            for idx, e in enumerate(top_eq, start=1):
-                selo = "✅" if e["bateu_meta"] else "🔸"
-                linhas.append(
-                    f"{idx}. {selo} *{e['nome_equipe']}* ({e['tipo_veiculo']}): "
-                    f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])})"
+            equipes_rank = _consolidar_equipes_para_ranking(equipes)
+            linhas.extend(
+                _formatar_bloco_piores_veiculo(
+                    equipes_rank,
+                    tipo_veiculo="Carro",
+                    titulo="🚗 *TOP 10 PIORES EQUIPES — CARRO*",
+                    limite=10,
                 )
-
-            abaixo = [e for e in equipes if not e["bateu_meta"]]
-            if abaixo:
-                criticas = sorted(abaixo, key=lambda e: (e["pct_meta"], -e["saldo_meta"]))[:5]
-                linhas.append("")
-                linhas.append("🚨 *PONTO DE ATENÇÃO (MAIOR DISTÂNCIA DA META)*")
-                for e in criticas:
-                    linhas.append(
-                        f"• *{e['nome_equipe']}* ({e['tipo_veiculo']} - {e['regional']}): "
-                        f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])}) — "
-                        f"faltam {_fmt_int(e['saldo_meta'])}"
-                    )
+            )
+            linhas.extend(
+                _formatar_bloco_piores_veiculo(
+                    equipes_rank,
+                    tipo_veiculo="Moto",
+                    titulo="🏍️ *TOP 10 PIORES EQUIPES — MOTO*",
+                    limite=10,
+                )
+            )
 
     linhas.extend(["", f"_Gerado via Bot Corte Sergipe em {agora}_"])
     return "\n".join(linhas)
