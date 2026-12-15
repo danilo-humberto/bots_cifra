@@ -158,7 +158,7 @@ Operadas por [`geo.py`](geo.py), [`mapa_rota.py`](mapa_rota.py) e [`mapa_rota_ft
   - *Corte & Religação:* Azul (`Suspensão Concluída`), Verde (`Religação Concluída`), Vermelho (`Não Concluído / Improdutiva`), Âmbar (`Fora do SLA`), Roxo (`Outros Concluídos`).
   - *FTE & Recadastro:* Verde (`Vendas / Se Liga - Recadastro`), Laranja (`Ausente`), Vermelho (`Recusa`), Roxo (`Fraude`), Azul (`Outros`).
 - **Rota Cronológica do Dia (`1 → N`):** ao selecionar 1 equipe/agente e 1 dia, traça a linha cronológica numerada (via `inicio_fim` no Corte ou `DATAHORAFIM` em segundos no FTE) com cálculo geodésico de distância (**fórmula de Haversine**).
-- **Seleção em Laço (*Lasso*):** permite circular áreas à mão livre no mapa (algoritmo *Ray-Casting*) e exportar apenas os pontos selecionados em **CSV** (`;`, UTF-8 BOM) ou **PDF Mobile** (`120×215mm`) com link clicável do Google Maps — contendo apenas campos operacionais LGPD-safe.
+- **Seleção em Laço (*Lasso*):** permite circular áreas à mão livre no mapa (algoritmo *Ray-Casting*) e exportar apenas os pontos selecionados em **CSV** (`;`, UTF-8 BOM) ou **PDF A4 Paisagem** (`297×210mm`) com link clicável do Google Maps — contendo apenas campos operacionais LGPD-safe.
 
 ---
 
@@ -192,8 +192,8 @@ Implementadas em [`auditoria.py`](auditoria.py) (Corte) e [`auditoria_fte.py`](a
 A aplicação ([`app.py`](app.py)) organiza a operação em **5 visões integradas** (ativas para ambos os contratos):
 
 1. **💬 Chatbot Analítico:** conversa em português com histórico, atalhos executivos de 1 clique, ferramentas determinísticas, SQL auditável em bloco expansível e gráficos interativos `Altair` (prontos + dinâmicos sob demanda) com download em PNG/SVG.
-2. **📊 Produção & Metas:** filtros combinados em tempo real, cartões KPI clicáveis, tabela hierárquica com barra de progresso de meta, alerta/cadastro rápido de equipes/agentes fora da lista, resumo pronto para **WhatsApp** e exportação em **CSV**, **PDF Mobile (`120×215mm`)** e **PDF A4 Paisagem**.
-3. **🗺️ Mapa & Rota do Dia:** visualização geoespacial LGPD-safe, rota cronológica numerada `1 → N` e seleção em laço com exportação CSV/PDF Mobile + Google Maps.
+2. **📊 Produção & Metas:** filtros combinados em tempo real, cartões KPI clicáveis, tabela hierárquica com barra de progresso de meta, alerta/cadastro rápido de equipes/agentes fora da lista, resumo pronto para **WhatsApp** e exportação em **CSV** e **PDF A4 Paisagem**.
+3. **🗺️ Mapa & Rota do Dia:** visualização geoespacial LGPD-safe, rota cronológica numerada `1 → N` e seleção em laço com exportação CSV / PDF A4 Paisagem + Google Maps.
 4. **🛡️ Auditoria & Monitoramento:** 5 detectores de anomalias, tabela paginada com busca e Google Maps, e monitoramento híbrido (Tempo Real + Ritmo) com *drill-down* para o mapa.
 5. **⚙️ Painel & Configurações:** importação incremental (Excel / Multi-CSV), remoção de duplicados, edição de metas, veículos, preços e agentes/aliases, exportação consolidada LGPD-safe e status da IA.
 
@@ -215,8 +215,8 @@ bot-corte-sergipe/
 ├── painel_producao.py              # Visão Produção & Metas (Corte)
 ├── painel_producao_fte.py          # Visão Produção & Metas (FTE)
 ├── painel_config_fte.py            # Painel de cargas, agentes/aliases e configurações (FTE)
-├── relatorios_painel.py            # Exportadores WhatsApp, CSV e PDF Mobile/A4 (Corte)
-├── relatorios_painel_fte.py        # Exportadores WhatsApp, CSV e PDF Mobile/A4 (FTE)
+├── relatorios_painel.py            # Exportadores WhatsApp e PDF A4 Paisagem (Corte)
+├── relatorios_painel_fte.py        # Exportadores WhatsApp, CSV e PDF A4 Paisagem (FTE)
 ├── geo.py                          # Normalização GPS Sergipe, Haversine, Ray-Casting e PDF/CSV de Laço
 ├── mapa_rota.py / mapa_rota_fte.py # Visão Mapa & Rota do Dia (Leaflet local)
 ├── auditoria.py / auditoria_fte.py # Detectores de anomalias e monitoramento híbrido

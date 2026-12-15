@@ -4,9 +4,9 @@ Arquitetura visual:
 - Sidebar minimalista com 5 views principais:
     1. `💬 Chatbot Analítico`: experiência focada de conversa analítica + gráficos interativos.
     2. `📊 Produção & Metas`: painel tático com filtros combinados, KPIs clicáveis, tabela
-       hierárquica Regional → Equipe com barra de meta, WhatsApp, PDF Mobile/A4 e cadastro rápido.
+       hierárquica Regional → Equipe com barra de meta, WhatsApp, PDF A4 Paisagem e cadastro rápido.
     3. `🗺️ Mapa & Rota do Dia`: inteligência geoespacial local (Leaflet + DuckDB, LGPD-safe)
-       com modos Canvas/Clusters/Pinos, Rota Cronológica 1 → N e Seleção em Laço (CSV / PDF Mobile).
+       com modos Canvas/Clusters/Pinos, Rota Cronológica 1 → N e Seleção em Laço (CSV / PDF A4 Paisagem).
     4. `🛡️ Auditoria & Monitoramento`: detector automático de 5 anomalias de campo em SQL
        (DuckDB, LGPD-safe), tabela paginada com Google Maps e Monitoramento Híbrido
        (Ritmo do Ciclo + Tempo Real) com drill-down direto para a Rota do Dia.

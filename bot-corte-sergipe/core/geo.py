@@ -10,8 +10,8 @@ Responsabilidades:
 - Construção da Rota Cronológica do Dia (`1 -> 2 -> 3...` via `inicio_fim`) com
   cálculo geodésico de distâncias (Haversine).
 - Geometria da Seleção em Laço (*Lasso*) por algoritmo *Ray-Casting*.
-- Exportação LGPD-safe dos pontos circulados em CSV (`;`, UTF-8 BOM) e PDF Mobile
-  (`120x215mm`) com link clicável do Google Maps — sem jamais incluir dados pessoais
+- Exportação LGPD-safe dos pontos circulados em CSV (`;`, UTF-8 BOM) e PDF A4 Paisagem
+  (`297x210mm`) com link clicável do Google Maps — sem jamais incluir dados pessoais
   de moradores (`nome_morador`, `endereco`, `matricula`, `hidrometro`, `referencia`).
 """
 
@@ -27,11 +27,7 @@ from typing import Any, Sequence
 
 from fpdf import FPDF
 
-from dominio.corte.relatorios import (
-    PDF_MOBILE_ALTURA_MM,
-    PDF_MOBILE_LARGURA_MM,
-    _texto_pdf,
-)
+from dominio.corte.relatorios import _texto_pdf
 
 # -----------------------------------------------------------------------------
 # Caixa geográfica de Sergipe (com margem segura para divisas BA/AL)
@@ -474,7 +470,7 @@ def filtrar_pontos_no_poligono(
 
 
 # -----------------------------------------------------------------------------
-# 5. Exportadores LGPD-Safe da Seleção em Laço (CSV e PDF Mobile + Google Maps)
+# 5. Exportadores LGPD-Safe da Seleção em Laço (CSV e PDF A4 Paisagem + Google Maps)
 # -----------------------------------------------------------------------------
 def _sla_texto(dentro_do_sla: bool | None) -> str:
     if dentro_do_sla is True:
@@ -526,46 +522,137 @@ def gerar_csv_selecao_laco(pontos: Sequence[dict[str, Any]]) -> bytes:
     return buffer.getvalue().encode("utf-8-sig")
 
 
-# Paleta do PDF Mobile do Laço (alinhada à Fase 4)
+# Paleta e Helpers do PDF A4 Paisagem do Laço (alinhada aos relatórios A4)
 _PDF_COR_PRIMARIA = (15, 41, 66)
+_PDF_COR_SECUNDARIA = (30, 64, 102)
 _PDF_COR_ACENTO = (14, 116, 144)
 _PDF_COR_LINK = (29, 78, 216)
 _PDF_COR_TEXTO = (30, 41, 59)
 _PDF_COR_MUTED = (100, 116, 139)
 _PDF_COR_CARD = (241, 245, 249)
 _PDF_COR_BORDA = (203, 213, 225)
+_PDF_COR_ZEBRA = (248, 250, 252)
 _PDF_COR_BRANCO = (255, 255, 255)
+_PDF_LARGURA_UTIL_A4_MM = 277.0
 
 
-class _PDFMobileLaco(FPDF):
-    def __init__(self, rodape: str) -> None:
-        super().__init__(
-            orientation="P",
-            unit="mm",
-            format=(PDF_MOBILE_LARGURA_MM, PDF_MOBILE_ALTURA_MM),
-        )
+class _PDFA4PaisagemLaco(FPDF):
+    def __init__(
+        self,
+        *,
+        titulo: str,
+        subtitulo: str,
+        rodape: str,
+        cor_primaria: tuple[int, int, int],
+        cor_subtitulo: tuple[int, int, int],
+        contrato_tag: str,
+    ) -> None:
+        super().__init__(orientation="L", unit="mm", format="A4")
+        self._titulo = titulo
+        self._subtitulo = subtitulo
         self._rodape = rodape
-        self.set_margins(5.5, 5.5, 5.5)
-        self.set_auto_page_break(auto=True, margin=11.0)
+        self._cor_primaria = cor_primaria
+        self._cor_subtitulo = cor_subtitulo
+        self._contrato_tag = contrato_tag
+        self.set_margins(10.0, 10.0, 10.0)
+        self.set_auto_page_break(auto=True, margin=14.0)
+
+    def header(self) -> None:
+        self.set_fill_color(*self._cor_primaria)
+        self.rect(0, 0, 297.0, 19.0, style="F")
+        self.set_xy(10.0, 3.5)
+        self.set_font("Helvetica", "B", 11.5)
+        self.set_text_color(*_PDF_COR_BRANCO)
+        self.cell(190.0, 6.0, _texto_pdf(self._titulo, 68))
+
+        self.set_font("Helvetica", "", 8.0)
+        self.set_text_color(*self._cor_subtitulo)
+        self.cell(87.0, 6.0, _texto_pdf(self._contrato_tag, 36), align="R", new_x="LMARGIN", new_y="NEXT")
+
+        self.set_xy(10.0, 11.0)
+        self.set_font("Helvetica", "", 7.8)
+        self.set_text_color(*self._cor_subtitulo)
+        self.cell(_PDF_LARGURA_UTIL_A4_MM, 5.0, _texto_pdf(self._subtitulo, 145), new_x="LMARGIN", new_y="NEXT")
+        self.set_y(22.0)
 
     def footer(self) -> None:
-        self.set_y(-8.0)
-        self.set_font("Helvetica", "", 6.2)
+        self.set_y(-10.0)
+        self.set_font("Helvetica", "", 7.5)
         self.set_text_color(*_PDF_COR_MUTED)
-        self.cell(
-            0,
-            4.0,
-            _texto_pdf(f"{self._rodape}  |  Pag. {self.page_no()}/{{nb}}"),
-            align="C",
-        )
+        self.cell(190.0, 5.0, _texto_pdf(self._rodape), align="L")
+        self.cell(87.0, 5.0, f"Pagina {self.page_no()}/{{nb}}", align="R")
 
 
-def gerar_pdf_mobile_laco(
+def _desenhar_faixa_kpis_laco(
+    pdf: FPDF,
+    kpis_topo: Sequence[tuple[str, str, tuple[int, int, int]]],
+    *,
+    y_kpi: float = 23.0,
+) -> float:
+    gap = 2.5
+    card_w = (_PDF_LARGURA_UTIL_A4_MM - gap * (len(kpis_topo) - 1)) / len(kpis_topo)
+    card_h = 13.5
+    for idx, (rot, val, cor_faixa) in enumerate(kpis_topo):
+        cx = 10.0 + idx * (card_w + gap)
+        pdf.set_fill_color(*_PDF_COR_CARD)
+        pdf.set_draw_color(*_PDF_COR_BORDA)
+        pdf.rect(cx, y_kpi, card_w, card_h, style="DF")
+        pdf.set_fill_color(*cor_faixa)
+        pdf.rect(cx, y_kpi, 1.8, card_h, style="F")
+
+        pdf.set_xy(cx + 3.2, y_kpi + 1.8)
+        pdf.set_font("Helvetica", "B", 6.3)
+        pdf.set_text_color(*_PDF_COR_MUTED)
+        pdf.cell(card_w - 4.5, 3.6, _texto_pdf(rot, 24))
+
+        pdf.set_xy(cx + 3.2, y_kpi + 6.2)
+        pdf.set_font("Helvetica", "B", 10.0 if len(val) <= 12 else 8.8)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        pdf.cell(card_w - 4.5, 5.5, _texto_pdf(val, 22))
+    return y_kpi + card_h
+
+
+def _desenhar_cabecalho_tabela_laco(
+    pdf: FPDF,
+    colunas: Sequence[tuple[str, float, str]],
+    *,
+    cor_fundo: tuple[int, int, int],
+) -> None:
+    pdf.set_fill_color(*cor_fundo)
+    pdf.set_text_color(*_PDF_COR_BRANCO)
+    pdf.set_font("Helvetica", "B", 7.3)
+    for tit, larg, align in colunas:
+        pdf.cell(larg, 6.2, _texto_pdf(tit), align=align, fill=True)
+    pdf.ln()
+
+
+_COLUNAS_TABELA_LACO_CORTE: tuple[tuple[str, float, str], ...] = (
+    ("#", 10.0, "C"),
+    ("OS", 26.0, "L"),
+    ("Classificacao", 28.0, "L"),
+    ("Atividade / Status", 44.0, "L"),
+    ("Data / Horario", 27.0, "C"),
+    ("Equipe (Veic.)", 34.0, "L"),
+    ("Bairro / Cidade", 36.0, "L"),
+    ("Motivo / SLA", 36.0, "L"),
+    ("Google Maps", 36.0, "C"),
+)
+
+
+def _desenhar_cabecalho_tabela_laco_corte(pdf: FPDF) -> None:
+    _desenhar_cabecalho_tabela_laco(
+        pdf,
+        _COLUNAS_TABELA_LACO_CORTE,
+        cor_fundo=_PDF_COR_SECUNDARIA,
+    )
+
+
+def gerar_pdf_a4_paisagem_laco(
     pontos: Sequence[dict[str, Any]],
     *,
     contexto: dict[str, Any] | None = None,
 ) -> bytes:
-    """Gera PDF Mobile vertical (`120x215mm`) dos pontos selecionados no Laço com link clicável do Google Maps.
+    """Gera PDF A4 Paisagem (`297x210mm`) dos pontos selecionados no Laço/Rota com link clicável do Google Maps.
 
     100% LGPD-safe: nunca inclui nome de morador, endereço, matrícula ou hidrômetro — apenas
     dados operacionais (OS, bairro/cidade, equipe, atividade, status/motivo, horário e link Maps).
@@ -575,166 +662,118 @@ def gerar_pdf_mobile_laco(
     ctx = contexto or {}
     ciclo_txt = str(ctx.get("ciclo") or "Todos os ciclos")
     titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - CAMPO")
+    subtitulo = f"Ciclo: {ciclo_txt}  |  {len(itens)} OS selecionada(s)  |  Gerado em {agora}"
 
-    pdf = _PDFMobileLaco(f"Corte & Religacao - Emitido em {agora}")
+    pdf = _PDFA4PaisagemLaco(
+        titulo=titulo_area,
+        subtitulo=subtitulo,
+        rodape=f"Corte & Religacao - Emitido em {agora}",
+        cor_primaria=_PDF_COR_PRIMARIA,
+        cor_subtitulo=(203, 213, 225),
+        contrato_tag="Contrato Corte & Religacao",
+    )
     pdf.alias_nb_pages()
     pdf.add_page()
 
-    largura_util = PDF_MOBILE_LARGURA_MM - 11.0  # 109 mm
-
-    # Cabeçalho principal
-    pdf.set_fill_color(*_PDF_COR_PRIMARIA)
-    pdf.rect(5.5, 5.5, largura_util, 18.0, style="F")
-    pdf.set_xy(8.0, 7.5)
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(*_PDF_COR_BRANCO)
-    pdf.cell(largura_util - 5.0, 5.0, _texto_pdf(titulo_area, 48), new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_x(8.0)
-    pdf.set_font("Helvetica", "", 7.2)
-    pdf.set_text_color(203, 213, 225)
-    subtitulo = f"Ciclo: {ciclo_txt} | {len(itens)} OS selecionada(s) | Gerado {agora}"
-    pdf.cell(largura_util - 5.0, 4.2, _texto_pdf(subtitulo, 68), new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_x(8.0)
-    pdf.set_font("Helvetica", "I", 6.5)
-    pdf.set_text_color(148, 163, 184)
-    pdf.cell(
-        largura_util - 5.0,
-        3.8,
-        _texto_pdf("Toque em 'Abrir no Google Maps' em qualquer OS para navegar em campo."),
-        new_x="LMARGIN",
-        new_y="NEXT",
-    )
-
-    # Contadores KPI da área circulada
+    # Contadores KPI da área circulada / rota
     qtd_total = len(itens)
     qtd_improd = sum(1 for i in itens if i["categoria"] == CATEGORIA_IMPRODUTIVA)
     qtd_fora_sla = sum(1 for i in itens if i["categoria"] == CATEGORIA_FORA_SLA)
     qtd_susp = sum(1 for i in itens if i["categoria"] == CATEGORIA_SUSPENSAO)
     qtd_relig = sum(1 for i in itens if i["categoria"] == CATEGORIA_RELIGACAO)
+    equipes_unicas = sorted({i["equipe"] for i in itens if i["equipe"]})
     bairros_unicos = sorted({i["bairro"] for i in itens if i["bairro"]})
 
-    y_kpi = 25.5
-    gap = 2.0
-    card_w = (largura_util - gap * 2) / 3.0
-    card_h = 12.0
     kpis_topo = [
         ("TOTAL OS", str(qtd_total), _PDF_COR_ACENTO),
+        ("SUSPENSOES", str(qtd_susp), METADADOS_CATEGORIAS[CATEGORIA_SUSPENSAO]["cor_rgb"]),
+        ("RELIGACOES", str(qtd_relig), METADADOS_CATEGORIAS[CATEGORIA_RELIGACAO]["cor_rgb"]),
         ("IMPRODUTIVAS", str(qtd_improd), METADADOS_CATEGORIAS[CATEGORIA_IMPRODUTIVA]["cor_rgb"]),
         ("FORA DO SLA", str(qtd_fora_sla), METADADOS_CATEGORIAS[CATEGORIA_FORA_SLA]["cor_rgb"]),
     ]
-    for idx, (rot, val, cor_faixa) in enumerate(kpis_topo):
-        cx = 5.5 + idx * (card_w + gap)
-        pdf.set_fill_color(*_PDF_COR_CARD)
-        pdf.set_draw_color(*_PDF_COR_BORDA)
-        pdf.rect(cx, y_kpi, card_w, card_h, style="DF")
-        pdf.set_fill_color(*cor_faixa)
-        pdf.rect(cx, y_kpi, 1.5, card_h, style="F")
-        pdf.set_xy(cx + 2.8, y_kpi + 1.3)
-        pdf.set_font("Helvetica", "B", 5.8)
-        pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(card_w - 3.5, 3.2, _texto_pdf(rot))
-        pdf.set_xy(cx + 2.8, y_kpi + 5.2)
-        pdf.set_font("Helvetica", "B", 10.5)
-        pdf.set_text_color(*_PDF_COR_TEXTO)
-        pdf.cell(card_w - 3.5, 5.5, _texto_pdf(val))
+    y_apos_kpi = _desenhar_faixa_kpis_laco(pdf, kpis_topo)
 
     # Linha secundária de resumo
-    pdf.set_xy(5.5, y_kpi + card_h + 2.0)
-    pdf.set_font("Helvetica", "", 6.8)
+    pdf.set_xy(10.0, y_apos_kpi + 2.5)
+    pdf.set_font("Helvetica", "", 7.3)
     pdf.set_text_color(*_PDF_COR_TEXTO)
-    bairros_resumo = ", ".join(bairros_unicos[:3])
-    if len(bairros_unicos) > 3:
-        bairros_resumo += f" +{len(bairros_unicos) - 3}"
+    bairros_resumo = ", ".join(bairros_unicos[:5])
+    if len(bairros_unicos) > 5:
+        bairros_resumo += f" +{len(bairros_unicos) - 5}"
     if not bairros_resumo:
         bairros_resumo = "Nao informado"
     linha_resumo = (
-        f"Suspensoes: {qtd_susp} | Religacoes: {qtd_relig} | Bairros: {bairros_resumo}"
+        f"Equipes: {len(equipes_unicas)} | Bairros: {bairros_resumo} | "
+        "Clique em 'Abrir no Google Maps' em qualquer OS para navegar em campo."
     )
-    pdf.cell(largura_util, 4.2, _texto_pdf(linha_resumo, 78), new_x="LMARGIN", new_y="NEXT")
-
-    pdf.ln(1.5)
+    pdf.cell(_PDF_LARGURA_UTIL_A4_MM, 4.5, _texto_pdf(linha_resumo, 150), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(2.0)
 
     if not itens:
-        pdf.set_font("Helvetica", "I", 8.0)
+        pdf.set_font("Helvetica", "I", 9.0)
         pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(largura_util, 8.0, _texto_pdf("Nenhum ponto selecionado no laco."), align="C")
+        pdf.cell(_PDF_LARGURA_UTIL_A4_MM, 10.0, _texto_pdf("Nenhum ponto selecionado no laco."), align="C")
         return bytes(pdf.output())
 
-    # Cartões individuais por OS com link clicável do Google Maps
-    altura_bloco = 22.0
+    _desenhar_cabecalho_tabela_laco_corte(pdf)
+
+    altura_linha = 6.2
     for idx, item in enumerate(itens, start=1):
-        if pdf.get_y() + altura_bloco > PDF_MOBILE_ALTURA_MM - 12.0:
+        if pdf.get_y() > 186.0:
             pdf.add_page()
+            _desenhar_cabecalho_tabela_laco_corte(pdf)
 
         y0 = pdf.get_y()
         cor_cat = METADADOS_CATEGORIAS.get(
             item["categoria"], METADADOS_CATEGORIAS[CATEGORIA_OUTROS]
         )["cor_rgb"]
+        pdf.set_fill_color(*(_PDF_COR_ZEBRA if idx % 2 == 1 else _PDF_COR_BRANCO))
 
-        pdf.set_fill_color(*_PDF_COR_BRANCO)
-        pdf.set_draw_color(*_PDF_COR_BORDA)
-        pdf.rect(5.5, y0, largura_util, altura_bloco, style="DF")
-
-        # Faixa de cor da categoria à esquerda
-        pdf.set_fill_color(*cor_cat)
-        pdf.rect(5.5, y0, 2.0, altura_bloco, style="F")
-
-        # Linha 1: #N | OS + Classificação
         prefixo = f"#{item['ordem_rota']}" if item.get("ordem_rota") else f"#{idx}"
-        pdf.set_xy(8.5, y0 + 1.4)
-        pdf.set_font("Helvetica", "B", 7.8)
+        ativ_txt = f"{item['tipo_atividade'] or 'Servico'} ({item['status_atividade']})"
+        data_hora_txt = f"{item['data']} {item['inicio_fim']}".strip()
+        equipe_txt = f"{item['equipe'] or 'N/D'} ({item['tipo_veiculo'] or '-'})"
+        local_txt = " - ".join(p for p in (item["bairro"], item["cidade"]) if p) or "Nao informado"
+        detalhe = (
+            item["motivo_nao_execucao"]
+            if item["motivo_nao_execucao"]
+            else f"SLA: {item['sla_status']} | {item['regional'] or 'N/D'}"
+        )
+
+        pdf.set_font("Helvetica", "B", 6.8)
         pdf.set_text_color(*_PDF_COR_TEXTO)
-        pdf.cell(56.0, 4.0, _texto_pdf(f"{prefixo} | OS {item['ordem_servico']}", 32))
+        pdf.cell(10.0, altura_linha, _texto_pdf(prefixo, 6), align="C", fill=True)
+        pdf.cell(26.0, altura_linha, _texto_pdf(item["ordem_servico"], 15), align="L", fill=True)
 
         pdf.set_font("Helvetica", "B", 6.6)
         pdf.set_text_color(*cor_cat)
-        pdf.cell(largura_util - 60.0, 4.0, _texto_pdf(item["categoria_rotulo"], 28), align="R")
+        pdf.cell(28.0, altura_linha, _texto_pdf(item["categoria_rotulo"], 18), align="L", fill=True)
 
-        # Linha 2: Tipo de Atividade | Data e Horário
-        pdf.set_xy(8.5, y0 + 5.6)
-        pdf.set_font("Helvetica", "", 6.8)
+        pdf.set_font("Helvetica", "", 6.7)
         pdf.set_text_color(*_PDF_COR_TEXTO)
-        horario_txt = f" {item['inicio_fim']}" if item["inicio_fim"] else ""
-        linha2 = f"{item['tipo_atividade'] or 'Servico'} ({item['status_atividade']}) | {item['data']}{horario_txt}"
-        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha2, 68))
+        pdf.cell(44.0, altura_linha, _texto_pdf(ativ_txt, 28), align="L", fill=True)
+        pdf.cell(27.0, altura_linha, _texto_pdf(data_hora_txt, 20), align="C", fill=True)
+        pdf.cell(34.0, altura_linha, _texto_pdf(equipe_txt, 22), align="L", fill=True)
+        pdf.cell(36.0, altura_linha, _texto_pdf(local_txt, 23), align="L", fill=True)
 
-        # Linha 3: Equipe + Bairro / Cidade
-        pdf.set_xy(8.5, y0 + 9.4)
-        pdf.set_font("Helvetica", "", 6.6)
         pdf.set_text_color(*_PDF_COR_MUTED)
-        local_txt = " - ".join(p for p in (item["bairro"], item["cidade"]) if p) or "Local nao informado"
-        linha3 = f"Eq.: {item['equipe'] or 'N/D'} ({item['tipo_veiculo'] or '-'}) | {local_txt}"
-        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha3, 70))
-
-        # Linha 4: Motivo (se houver) ou SLA
-        pdf.set_xy(8.5, y0 + 13.0)
-        pdf.set_font("Helvetica", "I", 6.4)
-        pdf.set_text_color(*_PDF_COR_MUTED)
-        if item["motivo_nao_execucao"]:
-            detalhe = f"Motivo: {item['motivo_nao_execucao']}"
-        else:
-            detalhe = f"SLA: {item['sla_status']} | Reg.: {item['regional'] or 'N/D'}"
-        pdf.cell(largura_util - 4.0, 3.6, _texto_pdf(detalhe, 70))
-
-        # Linha 5: Coordenada + Link clicável do Google Maps
-        pdf.set_xy(8.5, y0 + 17.0)
-        pdf.set_font("Helvetica", "", 6.2)
-        pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(52.0, 3.8, _texto_pdf(f"GPS: {item['lat']:.5f}, {item['lon']:.5f}"))
+        pdf.cell(36.0, altura_linha, _texto_pdf(detalhe, 23), align="L", fill=True)
 
         pdf.set_font("Helvetica", "BU", 6.8)
         pdf.set_text_color(*_PDF_COR_LINK)
         pdf.cell(
-            largura_util - 56.0,
-            3.8,
-            _texto_pdf("Abrir no Google Maps ->"),
-            align="R",
+            36.0,
+            altura_linha,
+            _texto_pdf("Abrir no Google Maps"),
+            align="C",
+            fill=True,
             link=item["google_maps_url"],
         )
 
-        pdf.set_y(y0 + altura_bloco + 1.8)
+        # Filete lateral da categoria por cima do fundo da linha
+        pdf.set_fill_color(*cor_cat)
+        pdf.rect(10.0, y0, 1.5, altura_linha, style="F")
+        pdf.ln()
 
     return bytes(pdf.output())
 
@@ -993,48 +1032,50 @@ def gerar_csv_selecao_laco_fte(pontos: Sequence[dict[str, Any]]) -> bytes:
     return buffer.getvalue().encode("utf-8-sig")
 
 
-def gerar_pdf_mobile_laco_fte(
+_COLUNAS_TABELA_LACO_FTE: tuple[tuple[str, float, str], ...] = (
+    ("#", 10.0, "C"),
+    ("Nr. Visita", 24.0, "L"),
+    ("Classificacao", 28.0, "L"),
+    ("Apontamento", 40.0, "L"),
+    ("Data / Hora", 27.0, "C"),
+    ("Agente / Equipe", 42.0, "L"),
+    ("Bairro / Municipio", 36.0, "L"),
+    ("Fase / Imovel", 34.0, "L"),
+    ("Google Maps", 36.0, "C"),
+)
+
+
+def _desenhar_cabecalho_tabela_laco_fte(pdf: FPDF) -> None:
+    _desenhar_cabecalho_tabela_laco(
+        pdf,
+        _COLUNAS_TABELA_LACO_FTE,
+        cor_fundo=_PDF_FTE_COR_PRIMARIA,
+    )
+
+
+def gerar_pdf_a4_paisagem_laco_fte(
     pontos: Sequence[dict[str, Any]],
     *,
     contexto: dict[str, Any] | None = None,
 ) -> bytes:
-    """Gera PDF Mobile vertical (`120x215mm`) para Seleção em Laço / Rota FTE com links do Google Maps."""
+    """Gera PDF A4 Paisagem (`297x210mm`) para Seleção em Laço / Rota FTE com links do Google Maps."""
     itens = [sanitizar_ponto_fte_para_exportacao(p) for p in pontos]
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
     ctx = contexto or {}
     periodo_txt = str(ctx.get("periodo") or "Todo o periodo")
     titulo_area = str(ctx.get("titulo") or "SELECAO EM LACO - FTE & RECADASTRO")
+    subtitulo = f"Periodo: {periodo_txt}  |  {len(itens)} visita(s)  |  Gerado em {agora}"
 
-    pdf = _PDFMobileLaco(f"FTE & Recadastro - Emitido em {agora}")
+    pdf = _PDFA4PaisagemLaco(
+        titulo=titulo_area,
+        subtitulo=subtitulo,
+        rodape=f"FTE & Recadastro - Emitido em {agora}",
+        cor_primaria=_PDF_FTE_COR_PRIMARIA,
+        cor_subtitulo=(209, 250, 229),
+        contrato_tag="Contrato FTE & Recadastro",
+    )
     pdf.alias_nb_pages()
     pdf.add_page()
-
-    largura_util = PDF_MOBILE_LARGURA_MM - 11.0  # 109 mm
-
-    # Cabeçalho verde-esmeralda FTE
-    pdf.set_fill_color(*_PDF_FTE_COR_PRIMARIA)
-    pdf.rect(5.5, 5.5, largura_util, 18.0, style="F")
-    pdf.set_xy(8.0, 7.5)
-    pdf.set_font("Helvetica", "B", 10.2)
-    pdf.set_text_color(*_PDF_COR_BRANCO)
-    pdf.cell(largura_util - 5.0, 5.0, _texto_pdf(titulo_area, 48), new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_x(8.0)
-    pdf.set_font("Helvetica", "", 7.1)
-    pdf.set_text_color(209, 250, 229)
-    subtitulo = f"Periodo: {periodo_txt} | {len(itens)} visita(s) | Gerado {agora}"
-    pdf.cell(largura_util - 5.0, 4.2, _texto_pdf(subtitulo, 68), new_x="LMARGIN", new_y="NEXT")
-
-    pdf.set_x(8.0)
-    pdf.set_font("Helvetica", "I", 6.5)
-    pdf.set_text_color(167, 243, 208)
-    pdf.cell(
-        largura_util - 5.0,
-        3.8,
-        _texto_pdf("Toque em 'Abrir no Google Maps' em qualquer visita para navegar em campo."),
-        new_x="LMARGIN",
-        new_y="NEXT",
-    )
 
     # Contadores KPI da área circulada / rota
     qtd_total = len(itens)
@@ -1044,129 +1085,102 @@ def gerar_pdf_mobile_laco_fte(
     qtd_fraude = sum(1 for i in itens if i["classificacao"] == "FRAUDE")
     qtd_outros = sum(1 for i in itens if i["classificacao"] == "OUTROS")
     conv_pct = round((qtd_vendas / qtd_total) * 100.0, 1) if qtd_total > 0 else 0.0
+    agentes_unicos = sorted({i["agente"] for i in itens if i["agente"]})
     municipios_unicos = sorted({i["municipio"] for i in itens if i["municipio"]})
 
-    y_kpi = 25.5
-    gap = 2.0
-    card_w = (largura_util - gap * 2) / 3.0
-    card_h = 12.0
     kpis_topo = [
         ("TOTAL VISITAS", str(qtd_total), _PDF_FTE_COR_ACENTO),
         ("VENDAS / CONV.", f"{qtd_vendas} ({str(conv_pct).replace('.', ',')}%)", METADADOS_CATEGORIAS_FTE["VENDAS"]["cor_rgb"]),
-        ("AUSENTE / RECUSA", f"{qtd_ausente} / {qtd_recusa}", METADADOS_CATEGORIAS_FTE["AUSENTE"]["cor_rgb"]),
+        ("AUSENTE", str(qtd_ausente), METADADOS_CATEGORIAS_FTE["AUSENTE"]["cor_rgb"]),
+        ("RECUSA", str(qtd_recusa), METADADOS_CATEGORIAS_FTE["RECUSA"]["cor_rgb"]),
+        ("FRAUDE / OUTROS", f"{qtd_fraude} / {qtd_outros}", METADADOS_CATEGORIAS_FTE["FRAUDE"]["cor_rgb"]),
     ]
-    for idx, (rot, val, cor_faixa) in enumerate(kpis_topo):
-        cx = 5.5 + idx * (card_w + gap)
-        pdf.set_fill_color(*_PDF_COR_CARD)
-        pdf.set_draw_color(*_PDF_COR_BORDA)
-        pdf.rect(cx, y_kpi, card_w, card_h, style="DF")
-        pdf.set_fill_color(*cor_faixa)
-        pdf.rect(cx, y_kpi, 1.5, card_h, style="F")
-        pdf.set_xy(cx + 2.8, y_kpi + 1.3)
-        pdf.set_font("Helvetica", "B", 5.6)
-        pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(card_w - 3.5, 3.2, _texto_pdf(rot))
-        pdf.set_xy(cx + 2.8, y_kpi + 5.2)
-        pdf.set_font("Helvetica", "B", 9.4)
-        pdf.set_text_color(*_PDF_COR_TEXTO)
-        pdf.cell(card_w - 3.5, 5.5, _texto_pdf(val))
+    y_apos_kpi = _desenhar_faixa_kpis_laco(pdf, kpis_topo)
 
-    pdf.set_xy(5.5, y_kpi + card_h + 2.0)
-    pdf.set_font("Helvetica", "", 6.8)
+    pdf.set_xy(10.0, y_apos_kpi + 2.5)
+    pdf.set_font("Helvetica", "", 7.3)
     pdf.set_text_color(*_PDF_COR_TEXTO)
-    muns_resumo = ", ".join(municipios_unicos[:3])
-    if len(municipios_unicos) > 3:
-        muns_resumo += f" +{len(municipios_unicos) - 3}"
+    muns_resumo = ", ".join(municipios_unicos[:5])
+    if len(municipios_unicos) > 5:
+        muns_resumo += f" +{len(municipios_unicos) - 5}"
     if not muns_resumo:
         muns_resumo = "Nao informado"
     linha_resumo = (
-        f"Fraude: {qtd_fraude} | Outros: {qtd_outros} | Municipios: {muns_resumo}"
+        f"Agentes: {len(agentes_unicos)} | Municipios: {muns_resumo} | "
+        "Clique em 'Abrir no Google Maps' em qualquer visita para navegar em campo."
     )
-    pdf.cell(largura_util, 4.2, _texto_pdf(linha_resumo, 78), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(1.5)
+    pdf.cell(_PDF_LARGURA_UTIL_A4_MM, 4.5, _texto_pdf(linha_resumo, 150), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(2.0)
 
     if not itens:
-        pdf.set_font("Helvetica", "I", 8.0)
+        pdf.set_font("Helvetica", "I", 9.0)
         pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(largura_util, 8.0, _texto_pdf("Nenhum ponto selecionado no laco."), align="C")
+        pdf.cell(_PDF_LARGURA_UTIL_A4_MM, 10.0, _texto_pdf("Nenhum ponto selecionado no laco."), align="C")
         return bytes(pdf.output())
 
-    altura_bloco = 22.0
+    _desenhar_cabecalho_tabela_laco_fte(pdf)
+
+    altura_linha = 6.2
     for idx, item in enumerate(itens, start=1):
-        if pdf.get_y() + altura_bloco > PDF_MOBILE_ALTURA_MM - 12.0:
+        if pdf.get_y() > 186.0:
             pdf.add_page()
+            _desenhar_cabecalho_tabela_laco_fte(pdf)
 
         y0 = pdf.get_y()
         cor_cat = METADADOS_CATEGORIAS_FTE.get(
             item["classificacao"], METADADOS_CATEGORIAS_FTE["OUTROS"]
         )["cor_rgb"]
+        pdf.set_fill_color(*(_PDF_COR_ZEBRA if idx % 2 == 1 else _PDF_COR_BRANCO))
 
-        pdf.set_fill_color(*_PDF_COR_BRANCO)
-        pdf.set_draw_color(*_PDF_COR_BORDA)
-        pdf.rect(5.5, y0, largura_util, altura_bloco, style="DF")
-
-        pdf.set_fill_color(*cor_cat)
-        pdf.rect(5.5, y0, 2.0, altura_bloco, style="F")
-
-        # Linha 1: #N | Visita + Classificação
         prefixo = f"#{item['ordem_rota']}" if item.get("ordem_rota") else f"#{idx}"
-        pdf.set_xy(8.5, y0 + 1.4)
-        pdf.set_font("Helvetica", "B", 7.8)
-        pdf.set_text_color(*_PDF_COR_TEXTO)
-        pdf.cell(56.0, 4.0, _texto_pdf(f"{prefixo} | Visita {item['nr_visita']}", 32))
-
-        pdf.set_font("Helvetica", "B", 6.5)
-        pdf.set_text_color(*cor_cat)
-        pdf.cell(largura_util - 60.0, 4.0, _texto_pdf(item["classificacao_rotulo"], 28), align="R")
-
-        # Linha 2: Apontamento + Data e Horário exato
-        pdf.set_xy(8.5, y0 + 5.6)
-        pdf.set_font("Helvetica", "", 6.8)
-        pdf.set_text_color(*_PDF_COR_TEXTO)
-        hora_txt = f" {item['hora_str']}" if item["hora_str"] else ""
         apont_txt = item["tipo_apontamento"] or item["classificacao_rotulo"]
-        linha2 = f"{apont_txt} | {item['data']}{hora_txt}"
-        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha2, 68))
+        data_hora_txt = f"{item['data']} {item['hora_str']}".strip()
+        agente_txt = f"{item['agente'] or 'N/D'} ({item['equipe'] or '-'})"
+        local_txt = " - ".join(p for p in (item["bairro"], item["municipio"]) if p) or "Nao informado"
 
-        # Linha 3: Agente (Equipe / Regional) + Bairro / Município
-        pdf.set_xy(8.5, y0 + 9.4)
-        pdf.set_font("Helvetica", "", 6.6)
-        pdf.set_text_color(*_PDF_COR_MUTED)
-        local_txt = " - ".join(p for p in (item["bairro"], item["municipio"]) if p) or "Local nao informado"
-        linha3 = f"Ag.: {item['agente'] or 'N/D'} ({item['equipe'] or '-'}) | {local_txt}"
-        pdf.cell(largura_util - 4.0, 3.8, _texto_pdf(linha3, 70))
-
-        # Linha 4: Fase / Situação do Imóvel / Regional
-        pdf.set_xy(8.5, y0 + 13.0)
-        pdf.set_font("Helvetica", "I", 6.4)
-        pdf.set_text_color(*_PDF_COR_MUTED)
         detalhes = []
         if item["fase"]:
-            detalhes.append(f"Fase: {item['fase']}")
+            detalhes.append(item["fase"])
         if item["sit_imovel"]:
-            detalhes.append(f"Imovel: {item['sit_imovel']}")
+            detalhes.append(item["sit_imovel"])
         if item["regional"]:
-            detalhes.append(f"Reg.: {item['regional']}")
-        linha4 = " | ".join(detalhes) if detalhes else "Registro operacional FTE"
-        pdf.cell(largura_util - 4.0, 3.6, _texto_pdf(linha4, 70))
+            detalhes.append(item["regional"])
+        fase_imovel_txt = " | ".join(detalhes) if detalhes else "Registro operacional FTE"
 
-        # Linha 5: Coordenada + Link clicável do Google Maps
-        pdf.set_xy(8.5, y0 + 17.0)
-        pdf.set_font("Helvetica", "", 6.2)
+        pdf.set_font("Helvetica", "B", 6.8)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        pdf.cell(10.0, altura_linha, _texto_pdf(prefixo, 6), align="C", fill=True)
+        pdf.cell(24.0, altura_linha, _texto_pdf(item["nr_visita"], 14), align="L", fill=True)
+
+        pdf.set_font("Helvetica", "B", 6.6)
+        pdf.set_text_color(*cor_cat)
+        pdf.cell(28.0, altura_linha, _texto_pdf(item["classificacao_rotulo"], 18), align="L", fill=True)
+
+        pdf.set_font("Helvetica", "", 6.7)
+        pdf.set_text_color(*_PDF_COR_TEXTO)
+        pdf.cell(40.0, altura_linha, _texto_pdf(apont_txt, 25), align="L", fill=True)
+        pdf.cell(27.0, altura_linha, _texto_pdf(data_hora_txt, 20), align="C", fill=True)
+        pdf.cell(42.0, altura_linha, _texto_pdf(agente_txt, 27), align="L", fill=True)
+        pdf.cell(36.0, altura_linha, _texto_pdf(local_txt, 23), align="L", fill=True)
+
         pdf.set_text_color(*_PDF_COR_MUTED)
-        pdf.cell(52.0, 3.8, _texto_pdf(f"GPS: {item['lat']:.5f}, {item['lon']:.5f}"))
+        pdf.cell(34.0, altura_linha, _texto_pdf(fase_imovel_txt, 22), align="L", fill=True)
 
         pdf.set_font("Helvetica", "BU", 6.8)
         pdf.set_text_color(*_PDF_COR_LINK)
         pdf.cell(
-            largura_util - 56.0,
-            3.8,
-            _texto_pdf("Abrir no Google Maps ->"),
-            align="R",
+            36.0,
+            altura_linha,
+            _texto_pdf("Abrir no Google Maps"),
+            align="C",
+            fill=True,
             link=item["google_maps_url"],
         )
 
-        pdf.set_y(y0 + altura_bloco + 1.8)
+        # Filete lateral da categoria por cima do fundo da linha
+        pdf.set_fill_color(*cor_cat)
+        pdf.rect(10.0, y0, 1.5, altura_linha, style="F")
+        pdf.ln()
 
     return bytes(pdf.output())
 

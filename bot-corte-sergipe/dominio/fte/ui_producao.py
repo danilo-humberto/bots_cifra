@@ -12,8 +12,8 @@ Implementa:
 - Tabela hierárquica Regional -> Equipe -> Agente (e Lista Única) com ordenação por qualquer
   coluna, meta editável por agente, meta proporcional automática por equipe, barra visual de
   progresso e municípios de atuação coalescidos.
-- Exportação operacional completa: Copiar Resumo WhatsApp (1 clique), CSV de produção,
-  PDF Mobile (120x215mm, 1 página para equipe única) e PDF A4 Paisagem.
+- Exportação operacional completa: Copiar Resumo WhatsApp (1 clique), CSV de produção
+  e PDF A4 Paisagem (297x210mm).
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from core.ui_sync_api import renderizar_bloco_resumo_executivo_fte
 from dominio.fte.relatorios import (
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
-    gerar_pdf_mobile_fte,
     gerar_resumo_whatsapp_fte,
 )
 
@@ -868,12 +867,11 @@ def renderizar_view_producao_metas_fte(
             column_config=col_cfg,
         )
 
-    # 4. Barra de Ações Rápidas (WhatsApp + CSV + PDF Mobile + PDF A4)
+    # 4. Barra de Ações Rápidas (WhatsApp + CSV + PDF A4 Paisagem)
     st.divider()
     st.subheader("📤 Compartilhar & Exportar Relatórios")
     texto_wpp = gerar_resumo_whatsapp_fte(dados, filtros=filtros_ativos)
     csv_bytes = gerar_csv_producao_fte(dados)
-    pdf_mobile_bytes = gerar_pdf_mobile_fte(dados, filtros=filtros_ativos)
     pdf_a4_bytes = gerar_pdf_a4_paisagem_fte(dados, filtros=filtros_ativos)
 
     slug_per = _slug_arquivo(str(dados.get("periodo_label", "periodo")))
@@ -884,7 +882,7 @@ def renderizar_view_producao_metas_fte(
         else ""
     )
 
-    a1, a2, a3, a4 = st.columns([1.15, 1.0, 1.15, 1.05])
+    a1, a2, a3 = st.columns([1.15, 1.0, 1.15])
     with a1:
         _renderizar_botao_copiar_whatsapp_fte(texto_wpp)
     with a2:
@@ -897,20 +895,6 @@ def renderizar_view_producao_metas_fte(
             key="fte_painel_dl_csv",
         )
     with a3:
-        rotulo_mob = (
-            "📱 PDF Mobile (1 pág.)"
-            if eh_eq_unica
-            else "📱 Exportar PDF Mobile"
-        )
-        st.download_button(
-            label=rotulo_mob,
-            data=pdf_mobile_bytes,
-            file_name=f"producao_fte_mobile_{slug_per}{sufixo_eq}.pdf",
-            mime="application/pdf",
-            width="stretch",
-            key="fte_painel_dl_pdf_mobile",
-        )
-    with a4:
         st.download_button(
             label="📄 Exportar PDF A4 (Paisagem)",
             data=pdf_a4_bytes,

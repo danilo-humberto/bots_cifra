@@ -11,7 +11,7 @@ Implementa:
 - **Rota Cronológica do Dia** (`1 -> 2 -> 3...` via `inicio_fim`) ao selecionar 1 equipe e 1 dia,
   com linha tracejada, marcadores numerados, distância estimada e tabela passo a passo.
 - **Seleção em Laço (Lasso)** à mão livre com exportação imediata dos pontos circulados em
-  **CSV** ou **PDF Mobile (120x215mm) com link clicável do Google Maps** (100% LGPD-safe).
+  **CSV** ou **PDF A4 Paisagem (297x210mm) com link clicável do Google Maps** (100% LGPD-safe).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from core.geo import (
     ORDEM_CATEGORIAS,
     filtrar_pontos_no_poligono,
     gerar_csv_selecao_laco,
-    gerar_pdf_mobile_laco,
+    gerar_pdf_a4_paisagem_laco,
     obter_rotulo_categoria,
 )
 
@@ -255,15 +255,15 @@ def _renderizar_painel_rota_dia(
         )
     with c_exp2:
         st.download_button(
-            "📱 Exportar Rota (PDF Mobile + Maps)",
-            data=gerar_pdf_mobile_laco(
+            "📄 Exportar Rota (PDF A4 Paisagem + Maps)",
+            data=gerar_pdf_a4_paisagem_laco(
                 pontos_rota,
                 contexto={
                     "ciclo": f"{ciclo_label} | Dia {data_label}",
                     "titulo": f"ROTA DO DIA - {equipe_nome}",
                 },
             ),
-            file_name=f"{slug_rota}_mobile.pdf",
+            file_name=f"{slug_rota}_a4_paisagem.pdf",
             mime="application/pdf",
             width="stretch",
             key=f"dl_rota_pdf_{slug_rota}",
@@ -329,7 +329,7 @@ def _renderizar_painel_selecao_laco(
 
     slug_laco = _slug_arquivo(f"laco_{ciclo_label}_{qtd}_os")
     csv_bytes = gerar_csv_selecao_laco(pontos_selecionados)
-    pdf_bytes = gerar_pdf_mobile_laco(
+    pdf_bytes = gerar_pdf_a4_paisagem_laco(
         pontos_selecionados,
         contexto={
             "ciclo": ciclo_label,
@@ -350,9 +350,9 @@ def _renderizar_painel_selecao_laco(
         )
     with b2:
         st.download_button(
-            "📱 Exportar Laço (PDF Mobile + Maps)",
+            "📄 Exportar Laço (PDF A4 Paisagem + Maps)",
             data=pdf_bytes,
-            file_name=f"{slug_laco}_mobile.pdf",
+            file_name=f"{slug_laco}_a4_paisagem.pdf",
             mime="application/pdf",
             width="stretch",
             key=f"dl_laco_pdf_{slug_laco}",
@@ -723,5 +723,5 @@ def renderizar_view_mapa_rota(
     else:
         st.caption(
             "✏️ **Seleção em Laço:** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
-            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF Mobile com Google Maps**."
+            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF A4 Paisagem com Google Maps**."
         )

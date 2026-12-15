@@ -4265,7 +4265,7 @@ def consultar_painel_producao_banco(
     - `regionais`: estrutura hierárquica Regional -> Equipes com subtotais e progresso de meta.
     - `equipes`: lista plana das linhas (Regional + Equipe) para tabela ordenável/exportação.
     - `detalhes_equipe_unica`: quando exatamente 1 equipe está no resultado, traz top serviços
-      concluídos e top motivos de improdutiva para o PDF Mobile de 1 página.
+      concluídos e top motivos de improdutiva para o resumo de equipe única.
     """
     ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
     ciclo_resolvido: str | None = None
@@ -4495,7 +4495,7 @@ def consultar_painel_producao_banco(
         meta_g = sum(e["meta"] for e in linhas_equipes)
         pct_meta_g = round((conc_g / meta_g) * 100.0, 1) if meta_g > 0 else 0.0
 
-        # Equipes distintas no resultado (para detectar modo 1 equipe no PDF Mobile)
+        # Equipes distintas no resultado (para detectar modo 1 equipe nos relatórios)
         equipes_unicas_nomes = sorted({e["nome_equipe"] for e in linhas_equipes})
         bateram_g = sum(1 for e in linhas_equipes if e["bateu_meta"])
 

@@ -34,7 +34,7 @@ from core.geo import (
     filtrar_pontos_no_poligono,
     gerar_csv_selecao_laco,
     gerar_link_google_maps,
-    gerar_pdf_mobile_laco,
+    gerar_pdf_a4_paisagem_laco,
     normalizar_coordenada_sergipe,
     ponto_no_poligono,
 )
@@ -229,7 +229,7 @@ def test_extrair_horario_e_construir_rota_cronologica_dia() -> None:
 
 
 # -----------------------------------------------------------------------------
-# 4. Seleção em Laço (Ray-Casting) + CSV e PDF Mobile com Google Maps (LGPD-Safe)
+# 4. Seleção em Laço (Ray-Casting) + CSV e PDF A4 Paisagem com Google Maps (LGPD-Safe)
 # -----------------------------------------------------------------------------
 def test_laco_ray_casting_e_exportacoes_lgpd_safe() -> None:
     poligono_aracaju = [
@@ -305,14 +305,14 @@ def test_laco_ray_casting_e_exportacoes_lgpd_safe() -> None:
     for termo_lgpd in ("JOAO SECRETO LGPD", "RUA CONFIDENCIAL 999", "MAT-SECRETA-777", "HID-SECRETO-888"):
         assert termo_lgpd not in csv_texto
 
-    # PDF Mobile: assinatura %PDF-, formato 120x215mm, link clicável /URI Google Maps, ZERO dados pessoais
-    pdf_bytes = gerar_pdf_mobile_laco(
+    # PDF A4 Paisagem: assinatura %PDF-, formato 297x210mm, link clicável /URI Google Maps, ZERO dados pessoais
+    pdf_bytes = gerar_pdf_a4_paisagem_laco(
         selecionados,
         contexto={"ciclo": "10/10/2026", "titulo": "SELECAO EM LACO (1 OS)"},
     )
     assert pdf_bytes.startswith(b"%PDF-")
-    # 120mm x 215mm em pontos PDF (72/25.4) = ~340.16 x 609.45
-    assert b"/MediaBox [0 0 340.16 609.45]" in pdf_bytes
+    # A4 Paisagem (297mm x 210mm) em pontos PDF (72/25.4) = ~841.89 x 595.28
+    assert b"/MediaBox [0 0 841.89 595.28]" in pdf_bytes
     assert b"https://www.google.com/maps?q=-10.925000,-37.055000" in pdf_bytes
 
     # Descomprime streams do PDF para auditar que nenhum texto LGPD vazou
@@ -327,6 +327,11 @@ def test_laco_ray_casting_e_exportacoes_lgpd_safe() -> None:
     assert "Abrir no Google Maps" in conteudo_pdf_total
     for termo_lgpd in ("JOAO SECRETO LGPD", "RUA CONFIDENCIAL 999", "MAT-SECRETA-777", "HID-SECRETO-888"):
         assert termo_lgpd not in conteudo_pdf_total
+
+    # Lista vazia também gera PDF A4 Paisagem válido
+    pdf_vazio = gerar_pdf_a4_paisagem_laco([])
+    assert pdf_vazio.startswith(b"%PDF-")
+    assert b"/MediaBox [0 0 841.89 595.28]" in pdf_vazio
 
 
 # -----------------------------------------------------------------------------

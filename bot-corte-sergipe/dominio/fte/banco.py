@@ -4121,7 +4121,7 @@ def consultar_painel_producao_fte(
         pct_meta_g = _taxa_pct(tot_g, meta_g, casas=1) if meta_g > 0 else 0.0
         tot_fora_g = sum(a["total"] for a in agentes_fora_no_recorte)
 
-        # Detalhes de Equipe Única (para PDF Mobile de 1 página)
+        # Detalhes de Equipe Única (para resumo de equipe única)
         equipes_cadastradas_no_recorte = [e for e in equipes_planas if not e["eh_sem_cadastro"]]
         detalhes_equipe_unica: dict[str, Any] | None = None
         if len(equipes_cadastradas_no_recorte) == 1 and not agentes_fora_no_recorte:

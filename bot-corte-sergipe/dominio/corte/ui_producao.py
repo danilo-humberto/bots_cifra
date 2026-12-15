@@ -7,7 +7,7 @@ Implementa:
 - 6 cartões KPI executivos clicáveis (Total OS, Concluídas, Improdutivas, Execução %, SLA %, Faturamento).
 - Tabela hierárquica Regional -> Equipe / Colaborador com ordenação por qualquer coluna,
   opção "Ocultar zerados" e barra visual de progresso em relação à meta (Moto/Carro).
-- Botão "Copiar Resumo WhatsApp" (1 clique) + exportação PDF Mobile (120x215mm) e PDF A4 Paisagem.
+- Botão "Copiar Resumo WhatsApp" (1 clique) + exportação PDF A4 Paisagem (297x210mm).
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from core.config import MODO_CONTAGEM_UNICA
 from core.ui_sync_api import renderizar_bloco_resumo_executivo_corte
 from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
-    gerar_pdf_mobile,
     gerar_resumo_whatsapp,
 )
 
@@ -600,11 +599,10 @@ def renderizar_view_producao_metas(
             column_config=col_cfg,
         )
 
-    # 5. Barra de Ações Rápidas (WhatsApp + PDF Mobile + PDF A4)
+    # 5. Barra de Ações Rápidas (WhatsApp + PDF A4 Paisagem)
     st.divider()
     st.subheader("📤 Compartilhar & Exportar Relatórios")
     texto_wpp = gerar_resumo_whatsapp(dados, filtros=filtros_ativos, metas_config=metas_cfg)
-    pdf_mobile_bytes = gerar_pdf_mobile(dados, filtros=filtros_ativos, metas_config=metas_cfg)
     pdf_a4_bytes = gerar_pdf_a4_paisagem(dados, filtros=filtros_ativos, metas_config=metas_cfg)
 
     slug_ciclo = _slug_arquivo(str(dados["ciclo_selecionado"]))
@@ -615,23 +613,10 @@ def renderizar_view_producao_metas(
         else ""
     )
 
-    a1, a2, a3 = st.columns([1.2, 1.1, 1.1])
+    a1, a2 = st.columns([1.2, 1.2])
     with a1:
         _renderizar_botao_copiar_whatsapp(texto_wpp)
     with a2:
-        rotulo_mob = (
-            "📱 PDF Mobile (1 pág.)"
-            if eh_eq_unica
-            else "📱 Exportar PDF Mobile"
-        )
-        st.download_button(
-            label=rotulo_mob,
-            data=pdf_mobile_bytes,
-            file_name=f"producao_mobile_{slug_ciclo}{sufixo_eq}.pdf",
-            mime="application/pdf",
-            width="stretch",
-        )
-    with a3:
         st.download_button(
             label="📄 Exportar PDF A4 (Paisagem)",
             data=pdf_a4_bytes,

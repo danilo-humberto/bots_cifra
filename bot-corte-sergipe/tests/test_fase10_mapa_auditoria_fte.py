@@ -46,7 +46,7 @@ from core.geo import (  # noqa: E402
     filtrar_pontos_no_poligono,
     formatar_intervalo_segundos,
     gerar_csv_selecao_laco_fte,
-    gerar_pdf_mobile_laco_fte,
+    gerar_pdf_a4_paisagem_laco_fte,
 )
 
 # Sentinelas LGPD — JAMAIS podem vazar em retornos ou exportações da Fase 10
@@ -467,7 +467,7 @@ def test_rota_cronologica_dia_fte_ordenacao_por_segundos_e_haversine(banco_fase1
     assert formatar_intervalo_segundos(80) == "1m 20s"
 
 
-def test_selecao_laco_csv_pdf_mobile_fte_e_lgpd(banco_fase10: Path) -> None:
+def test_selecao_laco_csv_pdf_a4_paisagem_fte_e_lgpd(banco_fase10: Path) -> None:
     res = banco_fte.consultar_pontos_mapa_fte(banco_fase10, data_unica="2026-12-07")
     # Polígono ao redor de Jabotiana (-10.93000, -37.07000)
     poligono = [
@@ -485,18 +485,25 @@ def test_selecao_laco_csv_pdf_mobile_fte_e_lgpd(banco_fase10: Path) -> None:
     assert "Nr. Visita;Data;Horário (HH:MM:SS);Agente;Equipe;Regional" in csv_txt
     assert "https://www.google.com/maps?q=-10.930000,-37.070000" in csv_txt
 
-    pdf_bytes = gerar_pdf_mobile_laco_fte(
+    pdf_bytes = gerar_pdf_a4_paisagem_laco_fte(
         selecionados,
         contexto={"periodo": "07/12/2026", "titulo": "SELECAO LACO FTE"},
     )
     assert pdf_bytes.startswith(b"%PDF-")
+    assert b"/MediaBox [0 0 841.89 595.28]" in pdf_bytes
     pdf_txt = _extrair_texto_pdf(pdf_bytes)
     assert "https://www.google.com/maps?q=-10.930000,-37.070000" in pdf_txt
     assert "SELECAO LACO FTE" in pdf_txt
+    assert "Abrir no Google Maps" in pdf_txt
 
     for segredo in _SENTINELAS_LGPD:
         assert segredo not in csv_txt
         assert segredo not in pdf_txt
+
+    # Lista vazia também gera PDF A4 Paisagem válido
+    pdf_vazio = gerar_pdf_a4_paisagem_laco_fte([])
+    assert pdf_vazio.startswith(b"%PDF-")
+    assert b"/MediaBox [0 0 841.89 595.28]" in pdf_vazio
 
 
 def test_componente_leaflet_preserva_corte_e_suporta_fte() -> None:

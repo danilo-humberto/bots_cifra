@@ -1,4 +1,4 @@
-"""Testes automatizados da Fase 9 — Painel de Produção, Metas & Relatórios Mobile/A4 (FTE & Recadastro)."""
+"""Testes automatizados da Fase 9 — Painel de Produção, Metas & Relatórios A4 Paisagem (FTE & Recadastro)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from dominio.fte.ui_producao import (  # noqa: E402
 from dominio.fte.relatorios import (  # noqa: E402
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
-    gerar_pdf_mobile_fte,
     gerar_resumo_whatsapp_fte,
 )
 
@@ -382,14 +381,14 @@ def test_resolver_agentes_fora_lista_alias_e_novo_cadastro(tmp_path: Path) -> No
 
 
 # =============================================================================
-# 3. Exportação WhatsApp, CSV, PDF Mobile (1 página 1 equipe) e PDF A4 + LGPD
+# 3. Exportação WhatsApp, CSV e PDF A4 Paisagem + LGPD
 # =============================================================================
 def _assert_sem_pii_texto(texto: str) -> None:
     for segredo in _SEGREDOS_LGPD:
         assert segredo not in texto
 
 
-def test_exportacoes_whatsapp_csv_pdf_mobile_e_a4_lgpd_safe(tmp_path: Path) -> None:
+def test_exportacoes_whatsapp_csv_e_pdf_a4_lgpd_safe(tmp_path: Path) -> None:
     db_path = _criar_banco_fase9(tmp_path)
 
     # 1. Modo Geral (múltiplas equipes e regionais)
@@ -410,19 +409,13 @@ def test_exportacoes_whatsapp_csv_pdf_mobile_e_a4_lgpd_safe(tmp_path: Path) -> N
     assert "RUAN SANTANA SANTOS" in csv_texto
     _assert_sem_pii_texto(csv_texto)
 
-    pdf_mob_multi = gerar_pdf_mobile_fte(dados_geral)
-    assert pdf_mob_multi.startswith(b"%PDF-")
-    assert b"340.16 609.45" in pdf_mob_multi
-    for segredo in _SEGREDOS_LGPD:
-        assert segredo.encode("latin-1") not in pdf_mob_multi
-
     pdf_a4 = gerar_pdf_a4_paisagem_fte(dados_geral)
     assert pdf_a4.startswith(b"%PDF-")
     assert b"841.89 595.28" in pdf_a4
     for segredo in _SEGREDOS_LGPD:
         assert segredo.encode("latin-1") not in pdf_a4
 
-    # 2. Modo Equipe Única -> PDF Mobile DEVE ter exatamente 1 página (120x215mm)
+    # 2. Modo Equipe Única -> WhatsApp e PDF A4 Paisagem válidos e LGPD-safe
     dados_eq = banco_fte.consultar_painel_producao_fte(
         db_path,
         equipes=["Lagarto Equipe 1"],
@@ -434,12 +427,13 @@ def test_exportacoes_whatsapp_csv_pdf_mobile_e_a4_lgpd_safe(tmp_path: Path) -> N
     assert "RUAN SANTANA SANTOS" in wpp_eq
     _assert_sem_pii_texto(wpp_eq)
 
-    pdf_mob_eq = gerar_pdf_mobile_fte(dados_eq, filtros={"equipes": ["Lagarto Equipe 1"]})
-    assert pdf_mob_eq.startswith(b"%PDF-")
-    assert b"340.16 609.45" in pdf_mob_eq
-    assert re.search(rb"/Count\s+1\b[^>]*?/Type\s*/Pages\b", pdf_mob_eq, flags=re.DOTALL) is not None
+    pdf_a4_eq = gerar_pdf_a4_paisagem_fte(dados_eq, filtros={"equipes": ["Lagarto Equipe 1"]})
+    assert pdf_a4_eq.startswith(b"%PDF-")
+    assert b"841.89 595.28" in pdf_a4_eq
+    for segredo in _SEGREDOS_LGPD:
+        assert segredo.encode("latin-1") not in pdf_a4_eq
 
-    # 3. Equipe grande (11 agentes) no modo 1 equipe ainda deve manter 1 página única!
+    # 3. Equipe grande (11 agentes) no modo 1 equipe
     for i in range(6):
         banco_fte.salvar_agente_fte(
             nome_oficial=f"AGENTE EXTRA {i + 1}",
@@ -453,8 +447,11 @@ def test_exportacoes_whatsapp_csv_pdf_mobile_e_a4_lgpd_safe(tmp_path: Path) -> N
         meta_por_agente=3,
     )
     assert len(dados_eq_grande["detalhes_equipe_unica"]["agentes"]) == 11
-    pdf_mob_grande = gerar_pdf_mobile_fte(dados_eq_grande)
-    assert re.search(rb"/Count\s+1\b[^>]*?/Type\s*/Pages\b", pdf_mob_grande, flags=re.DOTALL) is not None
+    pdf_a4_grande = gerar_pdf_a4_paisagem_fte(dados_eq_grande)
+    assert pdf_a4_grande.startswith(b"%PDF-")
+    assert b"841.89 595.28" in pdf_a4_grande
+    for segredo in _SEGREDOS_LGPD:
+        assert segredo.encode("latin-1") not in pdf_a4_grande
 
 
 # =============================================================================

@@ -1,4 +1,4 @@
-"""Testes automatizados da Fase 4: Painel de Produção, Metas, WhatsApp, PDF Mobile/A4 e Cadastro Rápido."""
+"""Testes automatizados da Fase 4: Painel de Produção, Metas, WhatsApp, PDF A4 Paisagem e Cadastro Rápido."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from dominio.corte.banco import (
 from core.config import MODO_CONTAGEM_LINHAS, MODO_CONTAGEM_UNICA
 from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
-    gerar_pdf_mobile,
     gerar_resumo_whatsapp,
 )
 
@@ -368,7 +367,7 @@ def test_cadastrar_equipe_fora_da_lista_resolve_pendencia_no_duckdb(tmp_path):
         cadastrar_equipe_banco("999", "   ", caminho_banco=banco_path)
 
 
-def test_resumo_whatsapp_e_pdfs_mobile_e_a4(tmp_path):
+def test_resumo_whatsapp_e_pdf_a4_paisagem(tmp_path):
     banco_path = _criar_banco_fase4(tmp_path)
 
     # 1. Múltiplas equipes
@@ -383,19 +382,14 @@ def test_resumo_whatsapp_e_pdfs_mobile_e_a4(tmp_path):
     assert "Metropolitana" in wpp_geral
     assert "Morador Secreto" not in wpp_geral  # Blindagem LGPD
 
-    pdf_mob_multi = gerar_pdf_mobile(dados_geral)
-    assert pdf_mob_multi.startswith(b"%PDF-")
-    assert len(pdf_mob_multi) > 1000
-    # Verifica dimensão 120x215mm em pontos (~340.16 x 609.45 pt)
-    assert b"340.16 609.45" in pdf_mob_multi
-
     pdf_a4 = gerar_pdf_a4_paisagem(dados_geral)
     assert pdf_a4.startswith(b"%PDF-")
     assert len(pdf_a4) > 1500
     # Verifica dimensão A4 paisagem (841.89 x 595.28 pt)
     assert b"841.89 595.28" in pdf_a4
+    assert b"Morador Secreto" not in pdf_a4
 
-    # 2. Equipe única -> PDF Mobile DEVE ter exatamente 1 página
+    # 2. Equipe única -> WhatsApp e PDF A4 Paisagem válidos e LGPD-safe
     dados_uma = consultar_painel_producao_banco(
         banco_path,
         ciclo="10/10/2026",
@@ -407,8 +401,7 @@ def test_resumo_whatsapp_e_pdfs_mobile_e_a4(tmp_path):
     assert "Imóvel fechado" in wpp_uma
     assert "Morador Secreto" not in wpp_uma
 
-    pdf_mob_uma = gerar_pdf_mobile(dados_uma, filtros={"equipes": ["ANA MOTO"]})
-    assert pdf_mob_uma.startswith(b"%PDF-")
-    assert b"340.16 609.45" in pdf_mob_uma
-    # Garante exatamente 1 página (/Count 1 no dicionário /Pages do PDF)
-    assert re.search(rb"/Count\s+1\b[^>]*?/Type\s*/Pages\b", pdf_mob_uma, flags=re.DOTALL) is not None
+    pdf_a4_uma = gerar_pdf_a4_paisagem(dados_uma, filtros={"equipes": ["ANA MOTO"]})
+    assert pdf_a4_uma.startswith(b"%PDF-")
+    assert b"841.89 595.28" in pdf_a4_uma
+    assert b"Morador Secreto" not in pdf_a4_uma

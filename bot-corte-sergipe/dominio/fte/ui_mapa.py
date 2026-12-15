@@ -9,7 +9,7 @@ Implementa:
 - **Rota Cronológica do Dia (`1 → N`)** ordenada pelo carimbo exato (`HH:MM:SS`) de `DATAHORAFIM`
   com cálculo de distância Haversine e intervalos entre visitas.
 - **Seleção em Laço (*Lasso*)** à mão livre com exportação imediata dos pontos circulados em
-  **CSV** e **PDF Mobile (`120x215mm`) com link clicável do Google Maps** (100% LGPD-safe).
+  **CSV** e **PDF A4 Paisagem (`297x210mm`) com link clicável do Google Maps** (100% LGPD-safe).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from core.geo import (
     filtrar_pontos_no_poligono,
     formatar_intervalo_segundos,
     gerar_csv_selecao_laco_fte,
-    gerar_pdf_mobile_laco_fte,
+    gerar_pdf_a4_paisagem_laco_fte,
     obter_rotulo_categoria_fte,
 )
 from dominio.corte.ui_mapa import _CAMADAS_BASE, _MODOS_RENDER, _mapa_leaflet_component
@@ -234,15 +234,15 @@ def _renderizar_painel_rota_dia_fte(
         )
     with c_exp2:
         st.download_button(
-            "📱 Exportar Rota (PDF Mobile + Maps)",
-            data=gerar_pdf_mobile_laco_fte(
+            "📄 Exportar Rota (PDF A4 Paisagem + Maps)",
+            data=gerar_pdf_a4_paisagem_laco_fte(
                 pontos_rota,
                 contexto={
                     "periodo": f"Dia {data_label}",
                     "titulo": f"ROTA DO DIA - {agente_nome}",
                 },
             ),
-            file_name=f"{slug_rota}_mobile.pdf",
+            file_name=f"{slug_rota}_a4_paisagem.pdf",
             mime="application/pdf",
             width="stretch",
             key=f"fte_mapa_dl_rota_pdf_{slug_rota}",
@@ -310,7 +310,7 @@ def _renderizar_painel_selecao_laco_fte(
 
     slug_laco = _slug_arquivo(f"laco_fte_{periodo_label}_{qtd}_visitas")
     csv_bytes = gerar_csv_selecao_laco_fte(pontos_selecionados)
-    pdf_bytes = gerar_pdf_mobile_laco_fte(
+    pdf_bytes = gerar_pdf_a4_paisagem_laco_fte(
         pontos_selecionados,
         contexto={
             "periodo": periodo_label,
@@ -331,9 +331,9 @@ def _renderizar_painel_selecao_laco_fte(
         )
     with b2:
         st.download_button(
-            "📱 Exportar Laço (PDF Mobile + Maps)",
+            "📄 Exportar Laço (PDF A4 Paisagem + Maps)",
             data=pdf_bytes,
-            file_name=f"{slug_laco}_mobile.pdf",
+            file_name=f"{slug_laco}_a4_paisagem.pdf",
             mime="application/pdf",
             width="stretch",
             key=f"fte_mapa_dl_laco_pdf_{slug_laco}",
@@ -680,5 +680,5 @@ def renderizar_view_mapa_rota_fte(
     else:
         st.caption(
             "✏️ **Seleção em Laço:** clique em **Selecionar em Laço** no canto superior esquerdo do mapa "
-            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF Mobile com Google Maps**."
+            "e circule à mão livre qualquer área para exportar os pontos em **CSV** ou **PDF A4 Paisagem com Google Maps**."
         )
