@@ -50,6 +50,7 @@ from dominio.corte.auditoria import (
     paginar_apontamentos,
 )
 from core.config import MODO_CONTAGEM_UNICA
+from core.contratos import CONTRATO_CADASTRO, CONTRATO_CORTE
 
 
 def _fmt_int(valor: int | float) -> str:
@@ -134,6 +135,7 @@ def _consultar_ritmo_ciclo_cached(
     mapa_veiculos_json: str,
     deduplicar_os: bool,
     dias_uteis_ciclo_esperados: int | None,
+    tipo_meta: str = "os",
 ) -> dict[str, Any]:
     _ = mtime
     metas_cfg = json.loads(metas_json) if metas_json else None
@@ -148,6 +150,7 @@ def _consultar_ritmo_ciclo_cached(
         mapa_veiculos=mapa_veiculos,
         deduplicar_os=deduplicar_os,
         dias_uteis_ciclo_esperados=dias_uteis_ciclo_esperados,
+        tipo_meta=tipo_meta,
     )
 
 
@@ -515,10 +518,20 @@ def _renderizar_modo_ritmo_ciclo(
     config_atual: dict[str, Any],
     mapa_veiculos_json: str,
     on_abrir_rota_mapa: Callable[[str | None, str, str | None], None],
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    tipo_meta = "faturamento" if eh_cadastro else "os"
+    metas_dict = config_atual.get("metas") or {}
+    meta_moto_padrao = 10000 if eh_cadastro else 500
+    meta_carro_padrao = 24000 if eh_cadastro else 60
     metas_cfg = {
-        "Moto": int(config_atual.get("meta_moto", 500)),
-        "Carro": int(config_atual.get("meta_carro", 60)),
+        "Moto": float(metas_dict.get("Moto", config_atual.get("meta_moto", meta_moto_padrao)))
+        if eh_cadastro
+        else int(metas_dict.get("Moto", config_atual.get("meta_moto", meta_moto_padrao))),
+        "Carro": float(metas_dict.get("Carro", config_atual.get("meta_carro", meta_carro_padrao)))
+        if eh_cadastro
+        else int(metas_dict.get("Carro", config_atual.get("meta_carro", meta_carro_padrao))),
     }
     deduplicar_os = config_atual.get("modo_contagem_os", MODO_CONTAGEM_UNICA) == MODO_CONTAGEM_UNICA
 
@@ -565,6 +578,7 @@ def _renderizar_modo_ritmo_ciclo(
         mapa_veiculos_json,
         deduplicar_os,
         dias_esperados,
+        tipo_meta,
     )
 
     if not resultado.get("encontrado"):
@@ -587,41 +601,80 @@ def _renderizar_modo_ritmo_ciclo(
         if res_m["em_andamento"]
         else f"Fechamento ({res_m['dias_operacao_ciclo']} dias de operação: {res_m['data_inicio_ciclo']} a {res_m['data_fim_ciclo']})"
     )
-    st.caption(
-        f"📅 **Ciclo `{resultado['ciclo']}`** • {status_ciclo} • "
-        f"Metas: Moto `{metas_cfg['Moto']}` OS | Carro `{metas_cfg['Carro']}` OS."
-    )
+    if eh_cadastro:
+        fmt_brl = lambda v: f"R$ {float(v):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        st.caption(
+            f"📅 **Ciclo `{resultado['ciclo']}`** • {status_ciclo} • "
+            f"Metas: Moto `{fmt_brl(metas_cfg['Moto'])}` | Carro `{fmt_brl(metas_cfg['Carro'])}`."
+        )
+    else:
+        st.caption(
+            f"📅 **Ciclo `{resultado['ciclo']}`** • {status_ciclo} • "
+            f"Metas: Moto `{metas_cfg['Moto']}` OS | Carro `{metas_cfg['Carro']}` OS."
+        )
 
     if not equipes_lista:
         st.info("Nenhuma equipe encontrada para os filtros selecionados.")
         return
 
-    df_ritmo = pd.DataFrame(
-        [
-            {
-                "Semáforo": e["semaforo_badge"],
-                "Equipe": e["equipe"],
-                "Veículo": e["tipo_veiculo"],
-                "Regional": e["regional"],
-                "OS Realizadas": e["os_realizadas"],
-                "Meta": e["meta"],
-                "% Meta": e["pct_meta"],
-                "Dias Trab.": e["dias_trabalhados"],
-                "Média OS/Dia": e["media_diaria_os"],
-                "Proj. Fechamento": e["projecao_fechamento"],
-                "Necess. OS/Dia": e["ritmo_necessario_os_dia"] if res_m["em_andamento"] else None,
-                "Último Dia": e["ultimo_dia"],
-                "Diagnóstico": e["diagnostico"],
-            }
-            for e in equipes_lista
-        ]
-    )
-    st.dataframe(
-        df_ritmo,
-        hide_index=True,
-        width="stretch",
-        height=min(500, 44 + 35 * min(len(df_ritmo), 13)),
-        column_config={
+    if eh_cadastro:
+        df_ritmo = pd.DataFrame(
+            [
+                {
+                    "Semáforo": e["semaforo_badge"],
+                    "Equipe": e["equipe"],
+                    "Veículo": e["tipo_veiculo"],
+                    "Regional": e["regional"],
+                    "OS Realizadas": e["os_realizadas"],
+                    "Faturamento (R$)": e.get("valor_total", 0.0),
+                    "Meta (R$)": e["meta"],
+                    "% Meta": e["pct_meta"],
+                    "Dias Trab.": e["dias_trabalhados"],
+                    "Média R$/Dia": e.get("media_diaria_faturamento", 0.0),
+                    "Proj. Fechamento (R$)": e["projecao_fechamento"],
+                    "Necess. R$/Dia": e.get("ritmo_necessario_faturamento_dia") if res_m["em_andamento"] else None,
+                    "Último Dia": e["ultimo_dia"],
+                    "Diagnóstico": e["diagnostico"],
+                }
+                for e in equipes_lista
+            ]
+        )
+        col_cfg_ritmo = {
+            "Faturamento (R$)": st.column_config.NumberColumn("Faturamento (R$)", format="R$ %.2f"),
+            "Meta (R$)": st.column_config.NumberColumn("Meta (R$)", format="R$ %.2f"),
+            "% Meta": st.column_config.ProgressColumn(
+                "% Meta",
+                min_value=0.0,
+                max_value=120.0,
+                format="%.1f%%",
+            ),
+            "Média R$/Dia": st.column_config.NumberColumn("Média R$/Dia", format="R$ %.2f"),
+            "Proj. Fechamento (R$)": st.column_config.NumberColumn("Proj. Fechamento (R$)", format="R$ %.2f"),
+            "Necess. R$/Dia": st.column_config.NumberColumn("Necess. R$/Dia", format="R$ %.2f"),
+            "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
+        }
+    else:
+        df_ritmo = pd.DataFrame(
+            [
+                {
+                    "Semáforo": e["semaforo_badge"],
+                    "Equipe": e["equipe"],
+                    "Veículo": e["tipo_veiculo"],
+                    "Regional": e["regional"],
+                    "OS Realizadas": e["os_realizadas"],
+                    "Meta": e["meta"],
+                    "% Meta": e["pct_meta"],
+                    "Dias Trab.": e["dias_trabalhados"],
+                    "Média OS/Dia": e["media_diaria_os"],
+                    "Proj. Fechamento": e["projecao_fechamento"],
+                    "Necess. OS/Dia": e["ritmo_necessario_os_dia"] if res_m["em_andamento"] else None,
+                    "Último Dia": e["ultimo_dia"],
+                    "Diagnóstico": e["diagnostico"],
+                }
+                for e in equipes_lista
+            ]
+        )
+        col_cfg_ritmo = {
             "% Meta": st.column_config.ProgressColumn(
                 "% Meta",
                 min_value=0.0,
@@ -631,7 +684,14 @@ def _renderizar_modo_ritmo_ciclo(
             "Média OS/Dia": st.column_config.NumberColumn("Média OS/Dia", format="%.1f"),
             "Proj. Fechamento": st.column_config.NumberColumn("Proj. Fechamento", format="%.0f"),
             "Necess. OS/Dia": st.column_config.NumberColumn("Necess. OS/Dia", format="%.1f"),
-        },
+            "Diagnóstico": st.column_config.TextColumn("Diagnóstico", width="large"),
+        }
+    st.dataframe(
+        df_ritmo,
+        hide_index=True,
+        width="stretch",
+        height=min(500, 44 + 35 * min(len(df_ritmo), 13)),
+        column_config=col_cfg_ritmo,
     )
 
     # Atalho direto para a Rota do Dia
@@ -910,6 +970,7 @@ def renderizar_view_auditoria_monitoramento(
     config_atual: dict[str, Any],
     on_abrir_configuracoes: Callable[[], None],
     on_abrir_rota_mapa: Callable[[str | None, str, str | None], None],
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
     """Renderiza a visão `🛡️ Auditoria & Monitoramento` completa no Streamlit."""
     st.title("🛡️ Auditoria & Monitoramento")
@@ -1023,6 +1084,7 @@ def renderizar_view_auditoria_monitoramento(
                 config_atual=config_atual,
                 mapa_veiculos_json=mapa_veiculos_json,
                 on_abrir_rota_mapa=on_abrir_rota_mapa,
+                contrato_id=contrato_id,
             )
         else:
             _renderizar_modo_tempo_real(

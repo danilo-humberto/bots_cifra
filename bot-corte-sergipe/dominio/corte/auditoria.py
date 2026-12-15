@@ -45,6 +45,7 @@ from dominio.corte.banco import (
     STATUS_CONCLUIDO_CHAVE,
     TABELA_EQUIPES,
     TABELA_FECHAMENTO,
+    TABELA_SERVICOS,
     _EXPR_REGIONAL_FECHAMENTO_SQL,
     _ordenar_regionais,
     _usar_conexao,
@@ -1160,6 +1161,11 @@ def gerar_csv_anomalias(anomalias: Sequence[dict[str, Any]]) -> bytes:
 # -----------------------------------------------------------------------------
 # 3. Monitoramento Híbrido — Modo Ritmo do Ciclo (Base de Fechamento DuckDB)
 # -----------------------------------------------------------------------------
+def _formatar_brl_ptbr(valor: float) -> str:
+    txt = f"{float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {txt}"
+
+
 def consultar_monitoramento_ritmo_ciclo_banco(
     fonte: Path | str | duckdb.DuckDBPyConnection,
     *,
@@ -1167,12 +1173,13 @@ def consultar_monitoramento_ritmo_ciclo_banco(
     regionais: Sequence[str] | None = None,
     veiculos: Sequence[str] | None = None,
     equipes: Sequence[str] | None = None,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
     mapa_veiculos: dict[str, str] | None = None,
     veiculo_padrao: str = VEICULO_PADRAO,
     deduplicar_os: bool = True,
     dias_uteis_ciclo_esperados: int | None = None,
     limiar_amarelo_pct: float = 80.0,
+    tipo_meta: str = "os",
 ) -> dict[str, Any]:
     """Avalia o ritmo diário e projeta o risco de cada equipe não bater a meta do ciclo.
 
@@ -1183,11 +1190,14 @@ def consultar_monitoramento_ritmo_ciclo_banco(
     - `vermelho`: projeção < `limiar_amarelo_pct` (risco alto de não atingir a meta)
       ou produção zerada.
     """
+    eh_fat = str(tipo_meta or "").strip().lower() == "faturamento"
+    tipo_meta_norm = "faturamento" if eh_fat else "os"
     ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
     if not ciclos_disp:
         return {
             "encontrado": False,
             "erro": "Nenhum ciclo encontrado na base.",
+            "tipo_meta": tipo_meta_norm,
             "equipes": [],
             "resumo": {
                 "total_equipes": 0,
@@ -1209,6 +1219,7 @@ def consultar_monitoramento_ritmo_ciclo_banco(
                 "encontrado": False,
                 "erro": f"Ciclo '{ciclo}' não encontrado na base.",
                 "ciclos_disponiveis": ciclos_disp,
+                "tipo_meta": tipo_meta_norm,
                 "equipes": [],
                 "resumo": {
                     "total_equipes": 0,
@@ -1225,12 +1236,18 @@ def consultar_monitoramento_ritmo_ciclo_banco(
     else:
         ciclo_alvo = ciclos_disp[-1]
 
-    metas = {
+    metas: dict[str, int | float] = {
         "Moto": META_MOTO_PADRAO,
         "Carro": META_CARRO_PADRAO,
     }
     if metas_config:
-        metas.update({k: int(v) for k, v in metas_config.items() if k in metas})
+        metas.update(
+            {
+                k: (round(float(v), 2) if eh_fat else int(round(float(v))))
+                for k, v in metas_config.items()
+                if k in metas and v is not None
+            }
+        )
 
     mapa_fallback = {
         normalizar_chave_texto(k): normalizar_veiculo(v, fallback=veiculo_padrao)
@@ -1291,10 +1308,22 @@ def consultar_monitoramento_ritmo_ciclo_banco(
                     WHEN TRIM(COALESCE(f.coordenada_x, '')) <> '' AND TRIM(COALESCE(f.coordenada_y, '')) <> ''
                     THEN f._data_atividade
                     ELSE NULL
-                END) AS ultimo_dia_com_gps
+                END) AS ultimo_dia_com_gps,
+                COALESCE(SUM(COALESCE(
+                    f.valor_item,
+                    CAST(
+                        CASE
+                            WHEN f._status_norm = 'concluido'     THEN sv.valor_concluido
+                            WHEN f._status_norm = 'nao concluido' THEN sv.valor_nao_concluido
+                            ELSE CAST(0.00 AS DECIMAL(12, 2))
+                        END AS DECIMAL(12, 4)
+                    )
+                )), 0) AS valor_total
             FROM {TABELA_FECHAMENTO} AS f
             LEFT JOIN {TABELA_EQUIPES} AS e
                 ON f._codigo_equipe_norm = e.codigo_equipe_norm
+            LEFT JOIN {TABELA_SERVICOS} AS sv
+                ON f._descricao_servico_norm = sv.descricao_servico_norm
             WHERE {where_sql}
               AND TRIM(COALESCE(e.colaborador, f.equipe, '')) <> ''
             GROUP BY 1
@@ -1334,36 +1363,72 @@ def consultar_monitoramento_ritmo_ciclo_banco(
         primeiro_dia_iso = r[10].isoformat() if isinstance(r[10], date) else (str(r[10]) if r[10] else "")
         ultimo_dia_iso = r[11].isoformat() if isinstance(r[11], date) else (str(r[11]) if r[11] else "")
         ultimo_dia_gps_iso = r[12].isoformat() if isinstance(r[12], date) else (str(r[12]) if r[12] else "")
+        valor_total = round(float(r[13] or 0.0), 2)
 
-        meta = int(metas.get(veic_ef, metas["Moto"]))
+        meta = round(float(metas.get(veic_ef, metas["Moto"])), 2) if eh_fat else int(metas.get(veic_ef, metas["Moto"]))
         os_realizadas = os_unicas if deduplicar_os else linhas_conc
-        pct_meta = round((os_realizadas / meta) * 100.0, 1) if meta > 0 else 100.0
-        saldo_faltante = max(meta - os_realizadas, 0)
+        realizado_meta = valor_total if eh_fat else os_realizadas
+        pct_meta = round((realizado_meta / meta) * 100.0, 1) if meta > 0 else 100.0
+        saldo_faltante = round(max(float(meta) - float(realizado_meta), 0.0), 2) if eh_fat else max(int(meta) - os_realizadas, 0)
         media_diaria = round(os_realizadas / dias_trab, 2) if dias_trab > 0 else 0.0
+        media_diaria_fat = round(valor_total / dias_trab, 2) if dias_trab > 0 else 0.0
+        media_ref = media_diaria_fat if eh_fat else media_diaria
 
         # Projeção de fechamento do ciclo:
-        # - Em ciclo em andamento: OS já feitas + ritmo diário * dias restantes do ciclo.
-        # - Em ciclo fechado: OS realizadas (e projeção de ciclo cheio p/ detectar férias/parcial).
+        # - Em ciclo em andamento: realizado + ritmo diário * dias restantes do ciclo.
+        # - Em ciclo fechado: realizado atual (e projeção de ciclo cheio p/ detectar férias/parcial).
         if em_andamento:
-            projecao_fechamento = round(os_realizadas + media_diaria * dias_restantes, 1)
+            projecao_fechamento = round(realizado_meta + media_ref * dias_restantes, 2 if eh_fat else 1)
         else:
-            projecao_fechamento = float(os_realizadas)
+            projecao_fechamento = float(realizado_meta)
 
-        projecao_ciclo_cheio = round(media_diaria * dias_ciclo_alvo, 1) if dias_trab > 0 else 0.0
+        projecao_ciclo_cheio = round(media_ref * dias_ciclo_alvo, 2 if eh_fat else 1) if dias_trab > 0 else 0.0
         pct_projecao = round((projecao_fechamento / meta) * 100.0, 1) if meta > 0 else 100.0
         pct_projecao_cheio = round((projecao_ciclo_cheio / meta) * 100.0, 1) if meta > 0 else 100.0
 
         ciclo_parcial = bool(dias_operacao_ciclo >= 4 and dias_trab < round(dias_operacao_ciclo * 0.75))
         ritmo_necessario = (
-            round(saldo_faltante / dias_restantes, 1)
+            round(saldo_faltante / dias_restantes, 2 if eh_fat else 1)
             if (em_andamento and dias_restantes > 0 and saldo_faltante > 0)
             else 0.0
         )
 
         # Classificação do Semáforo
-        if os_realizadas >= meta:
+        if realizado_meta >= meta and meta > 0:
             semaforo = SEMAFORO_VERDE
             diagnostico = "Meta batida"
+        elif eh_fat:
+            if em_andamento:
+                if pct_projecao >= 100.0:
+                    semaforo = SEMAFORO_VERDE
+                    diagnostico = f"No ritmo p/ bater a meta (proj. {_formatar_brl_ptbr(projecao_fechamento)})"
+                elif pct_projecao >= float(limiar_amarelo_pct):
+                    semaforo = SEMAFORO_AMARELO
+                    diagnostico = (
+                        f"Atenção: precisa de {_formatar_brl_ptbr(ritmo_necessario)}/dia "
+                        f"nos {dias_restantes} dia(s) restante(s)"
+                    )
+                else:
+                    semaforo = SEMAFORO_VERMELHO
+                    diagnostico = (
+                        f"Risco alto: proj. {_formatar_numero_ptbr(pct_projecao, 1)}% — "
+                        f"precisa de {_formatar_brl_ptbr(ritmo_necessario)}/dia"
+                    )
+            else:
+                if ciclo_parcial and pct_projecao_cheio >= 100.0:
+                    semaforo = SEMAFORO_AMARELO
+                    diagnostico = (
+                        f"Ciclo parcial ({dias_trab}/{dias_operacao_ciclo} dias) com ritmo compatível "
+                        f"(proj. cheio {_formatar_brl_ptbr(projecao_ciclo_cheio)})"
+                    )
+                elif pct_meta >= float(limiar_amarelo_pct):
+                    semaforo = SEMAFORO_AMARELO
+                    diagnostico = f"Próximo da meta ({_formatar_numero_ptbr(pct_meta, 1)}% — faltaram {_formatar_brl_ptbr(saldo_faltante)})"
+                else:
+                    semaforo = SEMAFORO_VERMELHO
+                    diagnostico = (
+                        f"Abaixo da meta ({_formatar_numero_ptbr(pct_meta, 1)}% — ritmo {_formatar_brl_ptbr(media_diaria_fat)}/dia)"
+                    )
         elif em_andamento:
             if pct_projecao >= 100.0:
                 semaforo = SEMAFORO_VERDE
@@ -1410,6 +1475,7 @@ def consultar_monitoramento_ritmo_ciclo_banco(
                 "regional": regional,
                 "ciclo": ciclo_alvo,
                 "os_realizadas": os_realizadas,
+                "valor_total": valor_total,
                 "meta": meta,
                 "pct_meta": pct_meta,
                 "saldo_faltante": saldo_faltante,
@@ -1418,10 +1484,12 @@ def consultar_monitoramento_ritmo_ciclo_banco(
                 "dias_trabalhados": dias_trab,
                 "dias_operacao_ciclo": dias_operacao_ciclo,
                 "media_diaria_os": media_diaria,
+                "media_diaria_faturamento": media_diaria_fat,
                 "projecao_fechamento": projecao_fechamento,
                 "pct_projecao": pct_projecao,
                 "projecao_ciclo_cheio": projecao_ciclo_cheio,
                 "ritmo_necessario_os_dia": ritmo_necessario,
+                "ritmo_necessario_faturamento_dia": ritmo_necessario if eh_fat else None,
                 "ciclo_parcial": ciclo_parcial,
                 "primeiro_dia_iso": primeiro_dia_iso,
                 "ultimo_dia_iso": ultimo_dia_iso,
@@ -1439,6 +1507,7 @@ def consultar_monitoramento_ritmo_ciclo_banco(
     return {
         "encontrado": True,
         "modo": "ritmo_ciclo",
+        "tipo_meta": tipo_meta_norm,
         "ciclo": ciclo_alvo,
         "metas_aplicadas": metas,
         "resumo": {

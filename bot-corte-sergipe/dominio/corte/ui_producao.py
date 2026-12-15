@@ -27,6 +27,7 @@ from dominio.corte.banco import (
     obter_opcoes_filtros_painel_banco,
 )
 from core.config import MODO_CONTAGEM_UNICA
+from core.contratos import CONTRATO_CADASTRO, CONTRATO_CORTE
 from core.ui_sync_api import renderizar_bloco_resumo_executivo_corte
 from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
@@ -70,10 +71,14 @@ def _ordenar_lista_equipes(
     equipes: list[dict[str, Any]],
     campo: str,
     decrescente: bool,
+    *,
+    eh_fat: bool = False,
 ) -> list[dict[str, Any]]:
+    campo_real = "media_diaria_faturamento" if (eh_fat and campo == "media_diaria") else campo
+
     def _chave(item: dict[str, Any]) -> Any:
-        val = item.get(campo)
-        if campo in {"nome_equipe", "tipo_veiculo", "regional"}:
+        val = item.get(campo_real)
+        if campo_real in {"nome_equipe", "tipo_veiculo", "regional"}:
             return str(val or "").casefold()
         if val is None:
             return float("-inf") if decrescente else float("inf")
@@ -165,6 +170,8 @@ def _renderizar_alerta_equipes_fora_lista(
     contratos_sugeridos: list[str],
     on_banco_atualizado: Callable[[Path], None],
     on_resetar_ia: Callable[[], None],
+    *,
+    contrato_padrao_fallback: str = "CORTE E RELIGAÇÃO",
 ) -> None:
     """Alerta proativo no topo para Equipes Fora da Lista com cadastro direto no DuckDB."""
     if not pendencias or int(pendencias.get("total_equipes_sem_cadastro", 0)) <= 0:
@@ -212,7 +219,7 @@ def _renderizar_alerta_equipes_fora_lista(
                 veic_input = st.selectbox("Veículo *", options=["Moto", "Carro"], index=0)
             with c4:
                 contrato_padrao = (
-                    contratos_sugeridos[0] if contratos_sugeridos else "CORTE E RELIGAÇÃO"
+                    contratos_sugeridos[0] if contratos_sugeridos else contrato_padrao_fallback
                 )
                 contrato_input = st.text_input("Contrato", value=contrato_padrao)
 
@@ -249,10 +256,20 @@ def _renderizar_alerta_equipes_fora_lista(
                     st.rerun()
 
 
-def _montar_dataframe_equipes(equipes: list[dict[str, Any]], incluir_regional: bool) -> pd.DataFrame:
+def _montar_dataframe_equipes(
+    equipes: list[dict[str, Any]],
+    incluir_regional: bool,
+    *,
+    eh_fat: bool = False,
+) -> pd.DataFrame:
     linhas = []
     for eq in equipes:
-        status_txt = "✅ Bateu" if eq["bateu_meta"] else f"⏳ Falta {_fmt_int(eq['saldo_meta'])}"
+        if eh_fat:
+            status_txt = "✅ Bateu" if eq["bateu_meta"] else f"⏳ Falta {_fmt_brl(eq['saldo_meta'])}"
+            media_val = eq.get("media_diaria_faturamento", 0.0)
+        else:
+            status_txt = "✅ Bateu" if eq["bateu_meta"] else f"⏳ Falta {_fmt_int(eq['saldo_meta'])}"
+            media_val = eq["media_diaria"]
         row: dict[str, Any] = {}
         if incluir_regional:
             row["Regional"] = eq["regional"]
@@ -271,7 +288,7 @@ def _montar_dataframe_equipes(equipes: list[dict[str, Any]], incluir_regional: b
                 "Progresso Meta": min(100.0, float(eq["pct_meta"])),
                 "% Meta": eq["pct_meta"],
                 "Dias": eq["dias_trabalhados"],
-                "Média/Dia": eq["media_diaria"],
+                "Média/Dia": media_val,
                 "Status Meta": status_txt,
             }
         )
@@ -279,7 +296,7 @@ def _montar_dataframe_equipes(equipes: list[dict[str, Any]], incluir_regional: b
     return pd.DataFrame(linhas)
 
 
-def _column_config_tabela() -> dict[str, Any]:
+def _column_config_tabela(*, eh_fat: bool = False) -> dict[str, Any]:
     return {
         "Regional": st.column_config.TextColumn("Regional", width="small"),
         "Código": st.column_config.TextColumn("Cód.", width="small"),
@@ -291,7 +308,7 @@ def _column_config_tabela() -> dict[str, Any]:
         "Execução %": st.column_config.NumberColumn("Exec. %", format="%.1f%%"),
         "SLA %": st.column_config.NumberColumn("SLA %", format="%.1f%%"),
         "Faturamento (R$)": st.column_config.NumberColumn("Faturamento", format="R$ %.2f"),
-        "Meta": st.column_config.NumberColumn("Meta", format="%d"),
+        "Meta": st.column_config.NumberColumn("Meta (R$)" if eh_fat else "Meta", format="R$ %.2f" if eh_fat else "%d"),
         "Progresso Meta": st.column_config.ProgressColumn(
             "Progresso Meta",
             help="Barra visual de progresso em relação à meta (limitada a 100% na barra; valor exato na coluna % Meta).",
@@ -301,8 +318,8 @@ def _column_config_tabela() -> dict[str, Any]:
         ),
         "% Meta": st.column_config.NumberColumn("% Meta", format="%.1f%%"),
         "Dias": st.column_config.NumberColumn("Dias", format="%d"),
-        "Média/Dia": st.column_config.NumberColumn("OS/Dia", format="%.1f"),
-        "Status Meta": st.column_config.TextColumn("Status Meta", width="small"),
+        "Média/Dia": st.column_config.NumberColumn("R$/Dia" if eh_fat else "OS/Dia", format="R$ %.2f" if eh_fat else "%.1f"),
+        "Status Meta": st.column_config.TextColumn("Status Meta", width="medium"),
     }
 
 
@@ -315,8 +332,11 @@ def renderizar_view_producao_metas(
     on_abrir_configuracoes: Callable[[], None],
     on_banco_atualizado: Callable[[Path], None],
     on_resetar_ia: Callable[[], None],
+    contrato_id: str = CONTRATO_CORTE,
 ) -> None:
     """Renderiza a visão dedicada `📊 Produção & Metas` (Fase 4)."""
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    tipo_meta = "faturamento" if eh_cadastro else "os"
     st.title("📊 Produção & Metas")
 
     if caminho_banco is None or resumo is None:
@@ -330,11 +350,11 @@ def renderizar_view_producao_metas(
 
     # Estado inicial de ordenação / KPI clicável
     if "painel_ordenar_por" not in st.session_state:
-        st.session_state["painel_ordenar_por"] = "concluidas"
+        st.session_state["painel_ordenar_por"] = "faturamento" if eh_cadastro else "concluidas"
     if "painel_ordem_desc" not in st.session_state:
         st.session_state["painel_ordem_desc"] = True
     if "painel_kpi_ativo" not in st.session_state:
-        st.session_state["painel_kpi_ativo"] = "concluidas"
+        st.session_state["painel_kpi_ativo"] = "faturamento" if eh_cadastro else "concluidas"
 
     ciclos_disponiveis: list[str] = resumo.get("ciclos") or []
     opcoes_ciclo = list(reversed(ciclos_disponiveis)) + ["Todos os ciclos"]
@@ -352,6 +372,7 @@ def renderizar_view_producao_metas(
         contratos_sugeridos=opcoes.get("contratos") or [],
         on_banco_atualizado=on_banco_atualizado,
         on_resetar_ia=on_resetar_ia,
+        contrato_padrao_fallback="CADASTRO E VISTORIA DE CONSUMO" if eh_cadastro else "CORTE E RELIGAÇÃO",
     )
 
     # 2. Barra de Filtros Combinados em Tempo Real
@@ -412,7 +433,11 @@ def renderizar_view_producao_metas(
             ordenar_por = st.selectbox(
                 "Ordenar tabela por",
                 options=list(OPCOES_ORDENACAO.keys()),
-                format_func=lambda k: OPCOES_ORDENACAO[k][0],
+                format_func=lambda k: (
+                    "Média R$/Dia"
+                    if (eh_cadastro and k == "media_diaria")
+                    else OPCOES_ORDENACAO[k][0]
+                ),
                 key="painel_ordenar_por",
             )
         with c_opt3:
@@ -433,7 +458,8 @@ def renderizar_view_producao_metas(
             )
 
     # Consulta agregada no DuckDB
-    metas_cfg = config_atual.get("metas") or {"Moto": 500, "Carro": 60}
+    metas_padrao_contrato = {"Moto": 10000, "Carro": 24000} if eh_cadastro else {"Moto": 500, "Carro": 60}
+    metas_cfg = config_atual.get("metas") or metas_padrao_contrato
     dados = consultar_painel_producao_banco(
         caminho_banco,
         ciclo=None if ciclo_escolhido == "Todos os ciclos" else ciclo_escolhido,
@@ -446,6 +472,7 @@ def renderizar_view_producao_metas(
         mapa_veiculos=config_atual.get("mapa_veiculos") or {},
         modo_contagem_os=config_atual.get("modo_contagem_os", MODO_CONTAGEM_UNICA),
         ocultar_zerados=ocultar_zerados,
+        tipo_meta=tipo_meta,
     )
 
     kpis = dados["kpis"]
@@ -560,12 +587,17 @@ def renderizar_view_producao_metas(
 
     # 4. Tabela Hierárquica (Regional -> Equipe / Colaborador) ou Lista Única
     st.divider()
+    metas_txt_header = (
+        f"Moto {_fmt_brl(metas_cfg['Moto'])} / Carro {_fmt_brl(metas_cfg['Carro'])}"
+        if eh_cadastro
+        else f"Moto {_fmt_int(metas_cfg['Moto'])} / Carro {_fmt_int(metas_cfg['Carro'])}"
+    )
     st.subheader(
         f"📋 Produção por {'Regional → Equipe' if modo_visao == 'hierarquica' else 'Equipe'} "
-        f"({kpis['total_equipes']} equipe(s) • Metas: Moto {_fmt_int(metas_cfg['Moto'])} / Carro {_fmt_int(metas_cfg['Carro'])})"
+        f"({kpis['total_equipes']} equipe(s) • Metas: {metas_txt_header})"
     )
 
-    col_cfg = _column_config_tabela()
+    col_cfg = _column_config_tabela(eh_fat=eh_cadastro)
 
     if modo_visao == "hierarquica":
         regionais_ord = _ordenar_regionais_por_campo(dados["regionais"], ordenar_por, ordem_desc)
@@ -580,8 +612,8 @@ def renderizar_view_producao_metas(
                 f"Meta **{_fmt_pct(reg['pct_meta'])}**"
             )
             with st.expander(cabecalho_reg, expanded=True):
-                eqs_ord = _ordenar_lista_equipes(reg["equipes"], ordenar_por, ordem_desc)
-                df_reg = _montar_dataframe_equipes(eqs_ord, incluir_regional=False)
+                eqs_ord = _ordenar_lista_equipes(reg["equipes"], ordenar_por, ordem_desc, eh_fat=eh_cadastro)
+                df_reg = _montar_dataframe_equipes(eqs_ord, incluir_regional=False, eh_fat=eh_cadastro)
                 st.dataframe(
                     df_reg,
                     hide_index=True,
@@ -589,8 +621,8 @@ def renderizar_view_producao_metas(
                     column_config=col_cfg,
                 )
     else:
-        eqs_flat_ord = _ordenar_lista_equipes(dados["equipes"], ordenar_por, ordem_desc)
-        df_flat = _montar_dataframe_equipes(eqs_flat_ord, incluir_regional=True)
+        eqs_flat_ord = _ordenar_lista_equipes(dados["equipes"], ordenar_por, ordem_desc, eh_fat=eh_cadastro)
+        df_flat = _montar_dataframe_equipes(eqs_flat_ord, incluir_regional=True, eh_fat=eh_cadastro)
         st.dataframe(
             df_flat,
             hide_index=True,
@@ -602,8 +634,22 @@ def renderizar_view_producao_metas(
     # 5. Barra de Ações Rápidas (WhatsApp + PDF A4 Paisagem)
     st.divider()
     st.subheader("📤 Compartilhar & Exportar Relatórios")
-    texto_wpp = gerar_resumo_whatsapp(dados, filtros=filtros_ativos, metas_config=metas_cfg)
-    pdf_a4_bytes = gerar_pdf_a4_paisagem(dados, filtros=filtros_ativos, metas_config=metas_cfg)
+    texto_wpp = gerar_resumo_whatsapp(
+        dados,
+        filtros=filtros_ativos,
+        metas_config=metas_cfg,
+        nome_contrato="CADASTRO & VISTORIA SERGIPE" if eh_cadastro else "CORTE SERGIPE",
+        nome_sistema="Bot Cadastro Sergipe" if eh_cadastro else "Bot Corte Sergipe",
+        tipo_meta=tipo_meta,
+    )
+    pdf_a4_bytes = gerar_pdf_a4_paisagem(
+        dados,
+        filtros=filtros_ativos,
+        metas_config=metas_cfg,
+        nome_sistema="BOT CADASTRO SERGIPE" if eh_cadastro else "BOT CORTE SERGIPE",
+        titulo_contrato="Contrato Cadastro & Vistoria" if eh_cadastro else "Contrato Corte & Religacao",
+        tipo_meta=tipo_meta,
+    )
 
     slug_ciclo = _slug_arquivo(str(dados["ciclo_selecionado"]))
     eh_eq_unica = dados.get("detalhes_equipe_unica") is not None
@@ -620,7 +666,7 @@ def renderizar_view_producao_metas(
         st.download_button(
             label="📄 Exportar PDF A4 (Paisagem)",
             data=pdf_a4_bytes,
-            file_name=f"producao_a4_{slug_ciclo}{sufixo_eq}.pdf",
+            file_name=f"producao_{'cadastro_' if eh_cadastro else ''}a4_{slug_ciclo}{sufixo_eq}.pdf",
             mime="application/pdf",
             width="stretch",
         )
@@ -632,4 +678,5 @@ def renderizar_view_producao_metas(
         caminho_banco=caminho_banco,
         ciclo_sel=ciclo_escolhido,
         config_atual=config_atual,
+        contrato_id=contrato_id,
     )

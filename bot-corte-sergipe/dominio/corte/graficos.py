@@ -171,9 +171,9 @@ def _tooltip_format_altair(formato: str) -> str:
     return ","
 
 
-def _classificar_faixa_atingimento(percentual: float, os_realizadas: int) -> str:
+def _classificar_faixa_atingimento(percentual: float, realizado_meta: int | float) -> str:
     """Classifica o percentual atingido em faixas gerenciais acionáveis."""
-    if os_realizadas <= 0 or percentual <= 0:
+    if realizado_meta <= 0 or percentual <= 0:
         return "0% (Sem OS)"
     if percentual <= 25.0:
         return "1%–25%"
@@ -201,6 +201,7 @@ def gerar_especificacao_grafico(
     ciclo_base: str | None = None,
     ciclo_comparado: str | None = None,
     metrica_comparativo: str = "producao",
+    tipo_meta: str | None = None,
 ) -> tuple[dict[str, Any], EspecificacaoGrafico | None]:
     """Consulta a fonte determinística e monta o payload JSON (LLM) + EspecificacaoGrafico."""
     tipo_norm = normalizar_chave_texto(tipo).replace(" ", "_")
@@ -220,6 +221,12 @@ def gerar_especificacao_grafico(
     mapa_veiculos = config.get("mapa_veiculos", {})
     veiculo_padrao = config.get("veiculo_padrao", VEICULO_PADRAO)
     deduplicar_os = config.get("modo_contagem_os", MODO_CONTAGEM_UNICA) == MODO_CONTAGEM_UNICA
+    tipo_meta_ef = (
+        "faturamento"
+        if str(tipo_meta or config.get("tipo_meta") or "").strip().lower() == "faturamento"
+        else "os"
+    )
+    eh_fat_meta = tipo_meta_ef == "faturamento"
     criterio_txt = "OS únicas" if deduplicar_os else "todas as linhas concluídas"
 
     if caminho_banco is None and df is None:
@@ -253,6 +260,7 @@ def gerar_especificacao_grafico(
                 mapa_veiculos=mapa_veiculos,
                 veiculo_padrao=veiculo_padrao,
                 deduplicar_os=deduplicar_os,
+                tipo_meta=tipo_meta_ef,
             )
             if caminho_banco is not None
             else avaliar_metas(
@@ -288,8 +296,14 @@ def gerar_especificacao_grafico(
                 None,
             )
 
-        # Garante ordenação consistente: maior % atingido -> maior OS -> nome da equipe
-        combinado.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
+        # Garante ordenação consistente: maior % atingido -> maior realizado -> nome da equipe
+        combinado.sort(
+            key=lambda x: (
+                -x["percentual_atingido"],
+                -(x.get("valor_total", 0.0) if eh_fat_meta else x["os_realizadas"]),
+                x["equipe"],
+            )
+        )
 
         # Quando filtro é "todos" (visão geral), usa o Panorama Completo (100% das equipes)
         # para nunca esconder quem ficou abaixo da meta. Para filtros específicos ou bases
@@ -310,16 +324,26 @@ def gerar_especificacao_grafico(
                 "equipe": item["equipe"],
                 "tipo_veiculo": item["tipo_veiculo"],
                 "os_realizadas": int(item["os_realizadas"]),
-                "meta": int(item["meta"]),
+                "valor_total": round(float(item.get("valor_total", 0.0)), 2),
+                "realizado_meta": round(float(item.get("valor_total", 0.0)), 2)
+                if eh_fat_meta
+                else int(item["os_realizadas"]),
+                "meta": round(float(item["meta"]), 2) if eh_fat_meta else int(item["meta"]),
                 "percentual_atingido": float(item["percentual_atingido"]),
                 "status_meta": "Bateu a meta" if item["bateu_meta"] else "Abaixo da meta",
                 "faixa": _classificar_faixa_atingimento(
                     float(item["percentual_atingido"]),
-                    int(item["os_realizadas"]),
+                    float(item.get("valor_total", 0.0)) if eh_fat_meta else int(item["os_realizadas"]),
                 ),
-                "saldo_faltante": int(item["saldo_faltante"]),
-                "excedente": int(item["excedente"]),
-                "rotulo": f"{_formatar_numero(item['os_realizadas'])} ({item['percentual_atingido']:.1f}%)",
+                "saldo_faltante": round(float(item["saldo_faltante"]), 2)
+                if eh_fat_meta
+                else int(item["saldo_faltante"]),
+                "excedente": round(float(item["excedente"]), 2) if eh_fat_meta else int(item["excedente"]),
+                "rotulo": (
+                    f"{_formatar_brl(item.get('valor_total', 0.0))} ({item['percentual_atingido']:.1f}%)"
+                    if eh_fat_meta
+                    else f"{_formatar_numero(item['os_realizadas'])} ({item['percentual_atingido']:.1f}%)"
+                ),
             }
             for idx, item in enumerate(recorte, start=1)
         ]
@@ -331,7 +355,8 @@ def gerar_especificacao_grafico(
             faixa = d["faixa"]
             contagem_faixas[faixa] += 1
             if len(exemplos_faixas[faixa]) < 5:
-                exemplos_faixas[faixa].append(f"{d['equipe']} ({d['os_realizadas']})")
+                val_exemplo = _formatar_brl(d["valor_total"]) if eh_fat_meta else str(d["os_realizadas"])
+                exemplos_faixas[faixa].append(f"{d['equipe']} ({val_exemplo})")
 
         total_recorte = len(dados_chart)
         dados_faixas = [
@@ -368,19 +393,23 @@ def gerar_especificacao_grafico(
         ]
 
         veiculos_presentes = {d["tipo_veiculo"] for d in dados_chart}
+        metas_app = res["metas_aplicadas"]
+        txt_metas_sub = (
+            f"Metas: Moto={_formatar_brl(metas_app['Moto'])}, Carro={_formatar_brl(metas_app['Carro'])}"
+            if eh_fat_meta
+            else f"Metas: Moto={metas_app['Moto']}, Carro={metas_app['Carro']}"
+        )
         if usar_panorama_completo:
             subtitulo = (
                 f"Ciclo {res['ciclo']} | 100% das {total_recorte} equipe(s) representadas "
                 f"({total_bateram} bateram | {total_abaixo} abaixo) | "
-                f"Critério: {criterio_txt} | Metas: Moto={res['metas_aplicadas']['Moto']}, "
-                f"Carro={res['metas_aplicadas']['Carro']}"
+                f"Critério: {criterio_txt} | {txt_metas_sub}"
             )
             titulo = f"Panorama Completo de Metas — Ciclo {res['ciclo']}"
         else:
             subtitulo = (
                 f"Ciclo {res['ciclo']} | {len(recorte)} de {len(combinado)} equipe(s) ({rotulo_filtro}) | "
-                f"Critério: {criterio_txt} | Metas: Moto={res['metas_aplicadas']['Moto']}, "
-                f"Carro={res['metas_aplicadas']['Carro']}"
+                f"Critério: {criterio_txt} | {txt_metas_sub}"
             )
             titulo = f"Desempenho vs. Meta por Equipe — Ciclo {res['ciclo']}"
 
@@ -391,14 +420,15 @@ def gerar_especificacao_grafico(
             dados=dados_chart,
             metadados={
                 "ciclo": res["ciclo"],
+                "tipo_meta": tipo_meta_ef,
                 "modo_visual": "panorama_completo" if usar_panorama_completo else "barras_detalhadas",
                 "total_equipes": total_recorte,
                 "total_bateram_meta": total_bateram,
                 "total_nao_bateram_meta": total_abaixo,
                 "dados_proporcao": dados_proporcao,
                 "dados_faixas": dados_faixas,
-                "meta_moto": int(res["metas_aplicadas"]["Moto"]),
-                "meta_carro": int(res["metas_aplicadas"]["Carro"]),
+                "meta_moto": float(metas_app["Moto"]) if eh_fat_meta else int(metas_app["Moto"]),
+                "meta_carro": float(metas_app["Carro"]) if eh_fat_meta else int(metas_app["Carro"]),
                 "tem_moto": "Moto" in veiculos_presentes,
                 "tem_carro": "Carro" in veiculos_presentes,
             },
@@ -406,6 +436,7 @@ def gerar_especificacao_grafico(
         payload_llm = {
             "gerado": True,
             "tipo": "metas_equipes",
+            "tipo_meta": tipo_meta_ef,
             "modo_visual": spec.metadados["modo_visual"],
             "titulo": spec.titulo,
             "ciclo": res["ciclo"],
@@ -1292,6 +1323,21 @@ def construir_paineis_metas(spec: EspecificacaoGrafico) -> dict[str, alt.Chart |
     max_pct = max(float(df_equipes["percentual_atingido"].max()), 115.0)
     escala_y_pct = alt.Scale(domain=[0, round(max_pct * 1.08, 0)])
 
+    eh_fat = spec.metadados.get("tipo_meta") == "faturamento"
+    tooltip_todas = [
+        alt.Tooltip("posicao:Q", title="Posição"),
+        alt.Tooltip("equipe:N", title="Equipe"),
+        alt.Tooltip("tipo_veiculo:N", title="Veículo"),
+        alt.Tooltip(
+            "valor_total:Q" if eh_fat else "os_realizadas:Q",
+            title="Faturamento (R$)" if eh_fat else "OS Concluídas",
+            format=",.2f" if eh_fat else ",",
+        ),
+        alt.Tooltip("meta:Q", title="Meta (R$)" if eh_fat else "Meta", format=",.2f" if eh_fat else ","),
+        alt.Tooltip("percentual_atingido:Q", title="% Atingido", format=".1f"),
+        alt.Tooltip("saldo_faltante:Q", title="Faltante (R$)" if eh_fat else "Faltante", format=",.2f" if eh_fat else ","),
+        alt.Tooltip("excedente:Q", title="Excedente (R$)" if eh_fat else "Excedente", format=",.2f" if eh_fat else ","),
+    ]
     barras_todas = (
         alt.Chart(df_equipes)
         .mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2)
@@ -1311,16 +1357,7 @@ def construir_paineis_metas(spec: EspecificacaoGrafico) -> dict[str, alt.Chart |
                 ),
                 legend=alt.Legend(orient="top"),
             ),
-            tooltip=[
-                alt.Tooltip("posicao:Q", title="Posição"),
-                alt.Tooltip("equipe:N", title="Equipe"),
-                alt.Tooltip("tipo_veiculo:N", title="Veículo"),
-                alt.Tooltip("os_realizadas:Q", title="OS Concluídas", format=","),
-                alt.Tooltip("meta:Q", title="Meta", format=","),
-                alt.Tooltip("percentual_atingido:Q", title="% Atingido", format=".1f"),
-                alt.Tooltip("saldo_faltante:Q", title="Faltante", format=","),
-                alt.Tooltip("excedente:Q", title="Excedente", format=","),
-            ],
+            tooltip=tooltip_todas,
         )
     )
 
@@ -1745,22 +1782,26 @@ def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.Laye
         if spec.metadados.get("modo_visual") == "panorama_completo":
             return construir_paineis_metas(spec)["todas_equipes"]
 
+        eh_fat = spec.metadados.get("tipo_meta") == "faturamento"
+        campo_x = "valor_total" if (eh_fat and "valor_total" in df_plot.columns) else "os_realizadas"
+        titulo_x = "Faturamento (R$)" if eh_fat else "OS Concluídas"
+        fmt_x = ",.2f" if eh_fat else ","
         altura = _altura_barras_horizontais(len(df_plot))
         ordem_equipes = df_plot["equipe"].tolist()
         max_valor = max(
-            int(df_plot["os_realizadas"].max()),
-            int(spec.metadados.get("meta_moto", 0)) if spec.metadados.get("tem_moto") else 0,
-            int(spec.metadados.get("meta_carro", 0)) if spec.metadados.get("tem_carro") else 0,
-            1,
+            float(df_plot[campo_x].max()),
+            float(spec.metadados.get("meta_moto", 0)) if spec.metadados.get("tem_moto") else 0.0,
+            float(spec.metadados.get("meta_carro", 0)) if spec.metadados.get("tem_carro") else 0.0,
+            1.0,
         )
-        escala_x = alt.Scale(domain=[0, int(max_valor * 1.25) + 1])
+        escala_x = alt.Scale(domain=[0, round(max_valor * 1.25, 2) + 1])
 
         barras = (
             alt.Chart(df_plot)
             .mark_bar(cornerRadiusEnd=4)
             .encode(
                 y=alt.Y("equipe:N", sort=ordem_equipes, title="Equipe"),
-                x=alt.X("os_realizadas:Q", title="OS Concluídas", scale=escala_x),
+                x=alt.X(f"{campo_x}:Q", title=titulo_x, scale=escala_x),
                 color=alt.Color(
                     "status_meta:N",
                     title="Situação",
@@ -1772,11 +1813,11 @@ def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.Laye
                 tooltip=[
                     alt.Tooltip("equipe:N", title="Equipe"),
                     alt.Tooltip("tipo_veiculo:N", title="Veículo"),
-                    alt.Tooltip("os_realizadas:Q", title="OS Concluídas", format=","),
-                    alt.Tooltip("meta:Q", title="Meta", format=","),
+                    alt.Tooltip(f"{campo_x}:Q", title=titulo_x, format=fmt_x),
+                    alt.Tooltip("meta:Q", title="Meta (R$)" if eh_fat else "Meta", format=fmt_x),
                     alt.Tooltip("percentual_atingido:Q", title="% Atingido", format=".1f"),
-                    alt.Tooltip("saldo_faltante:Q", title="Faltante", format=","),
-                    alt.Tooltip("excedente:Q", title="Excedente", format=","),
+                    alt.Tooltip("saldo_faltante:Q", title="Faltante (R$)" if eh_fat else "Faltante", format=fmt_x),
+                    alt.Tooltip("excedente:Q", title="Excedente (R$)" if eh_fat else "Excedente", format=fmt_x),
                 ],
             )
         )
@@ -1786,7 +1827,7 @@ def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.Laye
             .mark_text(align="left", baseline="middle", dx=6, fontSize=11, fontWeight="bold")
             .encode(
                 y=alt.Y("equipe:N", sort=ordem_equipes),
-                x=alt.X("os_realizadas:Q", scale=escala_x),
+                x=alt.X(f"{campo_x}:Q", scale=escala_x),
                 text="rotulo:N",
                 color=alt.Color(
                     "status_meta:N",
@@ -1803,9 +1844,9 @@ def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.Laye
 
         regras_meta = []
         if spec.metadados.get("tem_moto"):
-            regras_meta.append({"valor": int(spec.metadados["meta_moto"]), "label": "Meta Moto"})
+            regras_meta.append({"valor": float(spec.metadados["meta_moto"]), "label": "Meta Moto"})
         if spec.metadados.get("tem_carro"):
-            regras_meta.append({"valor": int(spec.metadados["meta_carro"]), "label": "Meta Carro"})
+            regras_meta.append({"valor": float(spec.metadados["meta_carro"]), "label": "Meta Carro"})
 
         if regras_meta:
             df_regras = pd.DataFrame(regras_meta)
@@ -1816,7 +1857,7 @@ def construir_grafico_altair(spec: EspecificacaoGrafico) -> alt.Chart | alt.Laye
                     x="valor:Q",
                     tooltip=[
                         alt.Tooltip("label:N", title="Referência"),
-                        alt.Tooltip("valor:Q", title="Meta (OS)", format=","),
+                        alt.Tooltip("valor:Q", title="Meta (R$)" if eh_fat else "Meta (OS)", format=fmt_x),
                     ],
                 )
             )

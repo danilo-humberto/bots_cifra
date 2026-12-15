@@ -34,8 +34,14 @@ from dominio.fte.banco import (
     listar_agentes_fora_lista_fte,
     listar_periodos_fte,
 )
-from core.config import MODO_CONTAGEM_UNICA, carregar_config, carregar_config_fte
+from core.config import (
+    MODO_CONTAGEM_UNICA,
+    carregar_config,
+    carregar_config_cadastro,
+    carregar_config_fte,
+)
 from core.contratos import (
+    CONTRATO_CADASTRO,
     CONTRATO_CORTE,
     CONTRATO_FTE,
     mensagem_capacidade_ausente,
@@ -44,6 +50,7 @@ from core.contratos import (
 # Paleta visual corporativa para PDF Executivo A4
 _COR_CORTE = (15, 41, 66)        # Azul petróleo (#0F2942)
 _COR_FTE = (6, 78, 59)           # Verde esmeralda (#064E3B)
+_COR_CADASTRO = (76, 29, 149)    # Roxo corporativo (#4C1D95)
 _COR_ACENTO = (14, 116, 144)     # Ciano escuro (#0E7490)
 _COR_VERDE = (21, 128, 61)
 _COR_AMBAR = (180, 83, 9)
@@ -138,14 +145,19 @@ def montar_dados_resumo_executivo_corte(
     *,
     ciclo: str | None = None,
     ciclo_comparacao: str | None = None,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
     deduplicar_os: bool = True,
     incluir_auditoria: bool = True,
     top_n: int = 5,
+    contrato_id: str = CONTRATO_CORTE,
 ) -> dict[str, Any]:
-    """Consolida KPIs, metas, faturamento, SLA, comparativo e ofensores do Corte (LGPD-safe)."""
-    cfg = carregar_config()
-    metas = dict(metas_config or cfg.get("metas") or {"Moto": 500, "Carro": 60})
+    """Consolida KPIs, metas, faturamento, SLA, comparativo e ofensores do Corte ou Cadastro (LGPD-safe)."""
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    tipo_meta = "faturamento" if eh_cadastro else "os"
+    contrato_nome = "Cadastro & Vistoria" if eh_cadastro else "Corte & Religação"
+    cfg = carregar_config_cadastro() if eh_cadastro else carregar_config()
+    metas_padrao = {"Moto": 10000, "Carro": 24000} if eh_cadastro else {"Moto": 500, "Carro": 60}
+    metas = dict(metas_config or cfg.get("metas") or metas_padrao)
     modo_contagem = (
         MODO_CONTAGEM_UNICA
         if deduplicar_os
@@ -158,12 +170,13 @@ def montar_dados_resumo_executivo_corte(
     if not ciclos_disp:
         return {
             "encontrado": False,
-            "contrato_id": CONTRATO_CORTE,
-            "contrato_nome": "Corte & Religação",
-            "titulo": "Resumo Executivo de Fechamento — Corte & Religação",
+            "contrato_id": contrato_id,
+            "contrato_nome": contrato_nome,
+            "tipo_meta": tipo_meta,
+            "titulo": f"Resumo Executivo de Fechamento — {contrato_nome}",
             "periodo_label": "Base vazia",
             "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
-            "erro": "Nenhum ciclo carregado na base do contrato Corte & Religação.",
+            "erro": f"Nenhum ciclo carregado na base do contrato {contrato_nome}.",
         }
 
     ciclo_alvo = ciclo.strip() if ciclo and ciclo.strip() else ciclos_disp[-1]
@@ -172,13 +185,15 @@ def montar_dados_resumo_executivo_corte(
         ciclo=ciclo_alvo,
         metas_config=metas,
         modo_contagem_os=modo_contagem,
+        tipo_meta=tipo_meta,
     )
     if not painel.get("encontrado"):
         return {
             "encontrado": False,
-            "contrato_id": CONTRATO_CORTE,
-            "contrato_nome": "Corte & Religação",
-            "titulo": "Resumo Executivo de Fechamento — Corte & Religação",
+            "contrato_id": contrato_id,
+            "contrato_nome": contrato_nome,
+            "tipo_meta": tipo_meta,
+            "titulo": f"Resumo Executivo de Fechamento — {contrato_nome}",
             "periodo_label": str(ciclo_alvo),
             "gerado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
             "erro": painel.get("erro") or f"Ciclo '{ciclo_alvo}' não encontrado.",
@@ -190,6 +205,7 @@ def montar_dados_resumo_executivo_corte(
         ciclo=ciclo_efetivo,
         metas_config=metas,
         deduplicar_os=deduplicar_os,
+        tipo_meta=tipo_meta,
     )
     fat_res = consultar_faturamento_banco(caminho_banco, ciclo=ciclo_efetivo, top_n=limite)
     tempos_res = consultar_tempos_e_sla_banco(caminho_banco, ciclo=ciclo_efetivo)
@@ -259,8 +275,9 @@ def montar_dados_resumo_executivo_corte(
 
     return {
         "encontrado": True,
-        "contrato_id": CONTRATO_CORTE,
-        "contrato_nome": "Corte & Religação",
+        "contrato_id": contrato_id,
+        "contrato_nome": contrato_nome,
+        "tipo_meta": tipo_meta,
         "titulo": f"Resumo Executivo de Fechamento — Ciclo {ciclo_efetivo}",
         "periodo_label": ciclo_efetivo,
         "ciclo_comparacao": comparativo_res.get("ciclo_base") if comparativo_res else None,
@@ -334,6 +351,29 @@ def montar_dados_resumo_executivo_corte(
         },
         "avisos_capacidades": [],
     }
+
+
+def montar_dados_resumo_executivo_cadastro(
+    caminho_banco: Path | str,
+    *,
+    ciclo: str | None = None,
+    ciclo_comparacao: str | None = None,
+    metas_config: dict[str, int | float] | None = None,
+    deduplicar_os: bool = True,
+    incluir_auditoria: bool = True,
+    top_n: int = 5,
+) -> dict[str, Any]:
+    """Consolida KPIs, metas financeiras (R$), faturamento, SLA e ofensores de Cadastro."""
+    return montar_dados_resumo_executivo_corte(
+        caminho_banco,
+        ciclo=ciclo,
+        ciclo_comparacao=ciclo_comparacao,
+        metas_config=metas_config,
+        deduplicar_os=deduplicar_os,
+        incluir_auditoria=incluir_auditoria,
+        top_n=top_n,
+        contrato_id=CONTRATO_CADASTRO,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -536,8 +576,13 @@ def gerar_resumo_executivo_markdown(dados: dict[str, Any]) -> str:
     ]
 
     kpis = dados.get("kpis") or {}
-    if contrato_id == CONTRATO_CORTE:
-        metas_app = dados.get("metas_aplicadas") or {"Moto": 500, "Carro": 60}
+    if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
+        eh_fat = contrato_id == CONTRATO_CADASTRO or dados.get("tipo_meta") == "faturamento"
+        metas_app = dados.get("metas_aplicadas") or (
+            {"Moto": 10000, "Carro": 24000} if eh_fat else {"Moto": 500, "Carro": 60}
+        )
+        meta_moto_txt = _fmt_brl(metas_app.get("Moto", 10000)) if eh_fat else _fmt_int(metas_app.get("Moto", 500))
+        meta_carro_txt = _fmt_brl(metas_app.get("Carro", 24000)) if eh_fat else _fmt_int(metas_app.get("Carro", 60))
         linhas.extend(
             [
                 "## 1. Indicadores Consolidados (KPIs)",
@@ -551,7 +596,7 @@ def gerar_resumo_executivo_markdown(dados: dict[str, Any]) -> str:
                 f"| SLA no Prazo | {_fmt_pct(kpis.get('sla_pct'))} |",
                 f"| Faturamento Total | {_fmt_brl(kpis.get('faturamento_total'))} |",
                 f"| Ticket Médio por OS Concluída | {_fmt_brl(kpis.get('ticket_medio_os'))} |",
-                f"| Equipes na Meta (Moto: {_fmt_int(metas_app.get('Moto', 500))} / Carro: {_fmt_int(metas_app.get('Carro', 60))}) | {kpis.get('equipes_bateram_meta', 0)} de {kpis.get('total_equipes', 0)} ({_fmt_pct(kpis.get('pct_meta_geral'))} geral) |",
+                f"| Equipes na Meta (Moto: {meta_moto_txt} / Carro: {meta_carro_txt}) | {kpis.get('equipes_bateram_meta', 0)} de {kpis.get('total_equipes', 0)} ({_fmt_pct(kpis.get('pct_meta_geral'))} geral) |",
                 "",
             ]
         )
@@ -652,10 +697,16 @@ def gerar_resumo_executivo_markdown(dados: dict[str, Any]) -> str:
             linhas.append("**Equipes Abaixo da Meta (Maior Distância):**")
             for c in crit:
                 parcial = " *(ciclo parcial)*" if c.get("ciclo_parcial") else ""
-                linhas.append(
-                    f"- {c['equipe']} ({c['tipo_veiculo']}): {_fmt_int(c['os_realizadas'])}/{_fmt_int(c['meta'])} "
-                    f"({_fmt_pct(c['percentual_atingido'])}) — faltam {_fmt_int(c['saldo_faltante'])}{parcial}"
-                )
+                if eh_fat:
+                    linhas.append(
+                        f"- {c['equipe']} ({c['tipo_veiculo']}): {_fmt_brl(c.get('valor_total', 0.0))}/{_fmt_brl(c['meta'])} "
+                        f"({_fmt_pct(c['percentual_atingido'])}) — faltam {_fmt_brl(c['saldo_faltante'])}{parcial}"
+                    )
+                else:
+                    linhas.append(
+                        f"- {c['equipe']} ({c['tipo_veiculo']}): {_fmt_int(c['os_realizadas'])}/{_fmt_int(c['meta'])} "
+                        f"({_fmt_pct(c['percentual_atingido'])}) — faltam {_fmt_int(c['saldo_faltante'])}{parcial}"
+                    )
             linhas.append("")
 
         aud = of.get("auditoria") or {}
@@ -827,10 +878,16 @@ def _desenhar_titulo_secao(pdf: FPDF, titulo: str, cor: tuple[int, int, int]) ->
 def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
     """Gera o Resumo Executivo de Fechamento em PDF A4 Retrato (LGPD-safe)."""
     contrato_id = dados.get("contrato_id", CONTRATO_CORTE)
-    cor_tema = _COR_CORTE if contrato_id == CONTRATO_CORTE else _COR_FTE
+    eh_cadastro = contrato_id == CONTRATO_CADASTRO
+    eh_fat = eh_cadastro or dados.get("tipo_meta") == "faturamento"
+    cor_tema = (
+        _COR_CADASTRO
+        if eh_cadastro
+        else (_COR_CORTE if contrato_id == CONTRATO_CORTE else _COR_FTE)
+    )
     agora = str(dados.get("gerado_em") or datetime.now().strftime("%d/%m/%Y %H:%M"))
 
-    pdf = _PDFExecutivoA4(f"Bot Corte Sergipe - {dados.get('contrato_nome', '')} - {agora}")
+    pdf = _PDFExecutivoA4(f"Bot Gestao Sergipe - {dados.get('contrato_nome', '')} - {agora}")
     pdf.alias_nb_pages()
     pdf.add_page()
 
@@ -870,7 +927,7 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
     gap = 3.0
     h_card = 17.0
 
-    if contrato_id == CONTRATO_CORTE:
+    if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
         cards = [
             ("Total de OS", _fmt_int(kpis.get("total_os")), f"{_fmt_int(kpis.get('improdutivas'))} improdutivas", _COR_ACENTO),
             ("OS Concluidas", _fmt_int(kpis.get("concluidas")), f"Execucao: {_fmt_pct(kpis.get('taxa_execucao_pct'))}", _COR_VERDE),
@@ -912,7 +969,7 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
         pdf.set_fill_color(*cor_tema)
         pdf.set_text_color(*_COR_BRANCO)
         pdf.set_font("Helvetica", "B", 7.5)
-        if contrato_id == CONTRATO_CORTE:
+        if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
             col_w = [44.0, 22.0, 22.0, 22.0, 20.0, 18.0, 22.0, 16.0]
             headers = ["Regional", "Meta Eq.", "Concl.", "Total OS", "Exec.%", "SLA%", "Faturamento", "Meta%"]
         else:
@@ -928,7 +985,7 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
             fill_bg = i % 2 == 1
             pdf.set_fill_color(*(_COR_ZEBRA if fill_bg else _COR_BRANCO))
             pdf.set_text_color(*_COR_TEXTO)
-            if contrato_id == CONTRATO_CORTE:
+            if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
                 vals = [
                     reg["regional"],
                     f"{reg['equipes_bateram_meta']}/{reg['total_equipes']}",
@@ -963,7 +1020,7 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
         )
         pdf.set_font("Helvetica", "", 8.2)
         pdf.set_text_color(*_COR_TEXTO)
-        if contrato_id == CONTRATO_CORTE:
+        if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
             var = comp.get("variacao_geral") or (comp.get("resumo_geral") or {}).get("variacao") or {}
             texto_comp = (
                 f"Ciclo {comp['ciclo_comparado']} vs {comp['ciclo_base']}: "
@@ -993,7 +1050,7 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
     pdf.set_text_color(*_COR_TEXTO)
 
     linhas_ofensores: list[str] = []
-    if contrato_id == CONTRATO_CORTE:
+    if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
         for m in (of.get("top_motivos_nao_execucao") or [])[:5]:
             qtd_m = m.get("quantidade") if m.get("quantidade") is not None else m.get("valor", 0)
             linhas_ofensores.append(
@@ -1004,9 +1061,14 @@ def gerar_resumo_executivo_pdf(dados: dict[str, Any]) -> bytes:
                 f"Queda Producao: {q['equipe']} ({_fmt_int(q.get('os_base'))} -> {_fmt_int(q.get('os_comparado'))} OS, {_fmt_delta_int(q.get('delta_os'))})"
             )
         for c in (of.get("equipes_criticas_meta") or [])[:4]:
-            linhas_ofensores.append(
-                f"Abaixo da Meta: {c['equipe']} ({c['tipo_veiculo']}) - {_fmt_int(c['os_realizadas'])}/{_fmt_int(c['meta'])} ({_fmt_pct(c['percentual_atingido'])})"
-            )
+            if eh_fat:
+                linhas_ofensores.append(
+                    f"Abaixo da Meta: {c['equipe']} ({c['tipo_veiculo']}) - {_fmt_brl(c.get('valor_total', 0.0))}/{_fmt_brl(c['meta'])} ({_fmt_pct(c['percentual_atingido'])})"
+                )
+            else:
+                linhas_ofensores.append(
+                    f"Abaixo da Meta: {c['equipe']} ({c['tipo_veiculo']}) - {_fmt_int(c['os_realizadas'])}/{_fmt_int(c['meta'])} ({_fmt_pct(c['percentual_atingido'])})"
+                )
         aud = of.get("auditoria") or {}
         pend = of.get("pendencias_cadastro") or {}
         linhas_ofensores.append(

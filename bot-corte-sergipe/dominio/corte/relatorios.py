@@ -95,8 +95,13 @@ def _resumo_filtros_texto(dados_painel: dict[str, Any], filtros: dict[str, Any] 
     return " | ".join(partes)
 
 
-def _consolidar_equipes_para_ranking(equipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _consolidar_equipes_para_ranking(
+    equipes: list[dict[str, Any]],
+    *,
+    tipo_meta: str = "os",
+) -> list[dict[str, Any]]:
     """Consolida equipes que atuaram em múltiplas regionais para evitar distorção no ranking."""
+    eh_fat = tipo_meta == "faturamento"
     grupos: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in equipes:
         nome = str(item.get("nome_equipe") or "").strip()
@@ -113,10 +118,20 @@ def _consolidar_equipes_para_ranking(equipes: list[dict[str, Any]]) -> list[dict
             continue
 
         concluidas = sum(int(i.get("concluidas", 0) or 0) for i in grupo)
-        meta = max(int(i.get("meta", 0) or 0) for i in grupo)
-        pct_meta = round((concluidas / meta) * 100.0, 1) if meta > 0 else 0.0
-        saldo_meta = max(0, meta - concluidas)
-        bateu_meta = concluidas >= meta if meta > 0 else True
+        faturamento = round(sum(float(i.get("faturamento", 0.0) or 0.0) for i in grupo), 2)
+        meta = (
+            round(max(float(i.get("meta", 0.0) or 0.0) for i in grupo), 2)
+            if eh_fat
+            else max(int(i.get("meta", 0) or 0) for i in grupo)
+        )
+        realizado = faturamento if eh_fat else concluidas
+        pct_meta = round((realizado / meta) * 100.0, 1) if meta > 0 else 0.0
+        saldo_meta = (
+            round(max(0.0, float(meta) - float(realizado)), 2)
+            if eh_fat
+            else max(0, int(meta) - concluidas)
+        )
+        bateu_meta = realizado >= meta if meta > 0 else True
 
         regionais_unicas: list[str] = []
         for i in grupo:
@@ -130,6 +145,7 @@ def _consolidar_equipes_para_ranking(equipes: list[dict[str, Any]]) -> list[dict
                 "tipo_veiculo": str(primeiro.get("tipo_veiculo") or "").strip(),
                 "regional": " / ".join(regionais_unicas) if regionais_unicas else "Sem Regional",
                 "concluidas": concluidas,
+                "faturamento": faturamento,
                 "meta": meta,
                 "pct_meta": pct_meta,
                 "saldo_meta": saldo_meta,
@@ -146,8 +162,10 @@ def _formatar_bloco_piores_veiculo(
     tipo_veiculo: str,
     titulo: str,
     limite: int = 10,
+    tipo_meta: str = "os",
 ) -> list[str]:
     """Formata o ranking das piores equipes para um tipo de veículo específico."""
+    eh_fat = tipo_meta == "faturamento"
     filtradas = [
         e
         for e in equipes_consolidadas
@@ -160,24 +178,27 @@ def _formatar_bloco_piores_veiculo(
         filtradas,
         key=lambda e: (
             float(e.get("pct_meta", 0.0)),
-            int(e.get("concluidas", 0)),
-            -int(e.get("saldo_meta", 0)),
+            float(e.get("faturamento", 0.0)) if eh_fat else int(e.get("concluidas", 0)),
+            -float(e.get("saldo_meta", 0.0)),
             str(e.get("nome_equipe") or ""),
         ),
     )[:limite]
 
     linhas: list[str] = ["", titulo]
     for idx, e in enumerate(piores, start=1):
+        realizado_txt = _fmt_brl(e.get("faturamento", 0.0)) if eh_fat else _fmt_int(e["concluidas"])
+        meta_txt = _fmt_brl(e["meta"]) if eh_fat else _fmt_int(e["meta"])
+        saldo_txt = _fmt_brl(e["saldo_meta"]) if eh_fat else _fmt_int(e["saldo_meta"])
         if e.get("bateu_meta"):
             linhas.append(
                 f"{idx}. ✅ *{e['nome_equipe']}* ({e['regional']}): "
-                f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])}) — meta batida"
+                f"{realizado_txt}/{meta_txt} ({_fmt_pct(e['pct_meta'])}) — meta batida"
             )
         else:
             linhas.append(
                 f"{idx}. 🔻 *{e['nome_equipe']}* ({e['regional']}): "
-                f"{_fmt_int(e['concluidas'])}/{_fmt_int(e['meta'])} ({_fmt_pct(e['pct_meta'])}) — "
-                f"faltam {_fmt_int(e['saldo_meta'])}"
+                f"{realizado_txt}/{meta_txt} ({_fmt_pct(e['pct_meta'])}) — "
+                f"faltam {saldo_txt}"
             )
     return linhas
 
@@ -189,20 +210,34 @@ def gerar_resumo_whatsapp(
     dados_painel: dict[str, Any],
     *,
     filtros: dict[str, Any] | None = None,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
+    nome_contrato: str = "CORTE SERGIPE",
+    nome_sistema: str = "Bot Corte Sergipe",
+    tipo_meta: str | None = None,
 ) -> str:
     """Gera texto estruturado pronto para colar nos grupos de coordenação do WhatsApp."""
     kpis = dados_painel.get("kpis") or {}
     regionais = dados_painel.get("regionais") or []
     equipes = dados_painel.get("equipes") or []
     eq_unica = dados_painel.get("detalhes_equipe_unica")
-    metas = metas_config or dados_painel.get("metas_aplicadas") or {"Moto": 500, "Carro": 60}
+    tipo_meta_ef = (
+        "faturamento"
+        if str(tipo_meta or dados_painel.get("tipo_meta") or "").strip().lower() == "faturamento"
+        else "os"
+    )
+    eh_fat = tipo_meta_ef == "faturamento"
+    metas = metas_config or dados_painel.get("metas_aplicadas") or (
+        {"Moto": 10000, "Carro": 24000} if eh_fat else {"Moto": 500, "Carro": 60}
+    )
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
 
+    meta_moto_txt = _fmt_brl(metas.get("Moto", 10000)) if eh_fat else _fmt_int(metas.get("Moto", 500))
+    meta_carro_txt = _fmt_brl(metas.get("Carro", 24000)) if eh_fat else _fmt_int(metas.get("Carro", 60))
+
     linhas: list[str] = [
-        "⚡ *RESUMO DE PRODUÇÃO & METAS — CORTE SERGIPE*",
+        f"⚡ *RESUMO DE PRODUÇÃO & METAS — {nome_contrato}*",
         f"📅 *{_resumo_filtros_texto(dados_painel, filtros)}*",
-        f"🎯 Metas: Moto {_fmt_int(metas.get('Moto', 500))} | Carro {_fmt_int(metas.get('Carro', 60))}",
+        f"🎯 Metas: Moto {meta_moto_txt} | Carro {meta_carro_txt}",
         "",
         "📊 *INDICADORES CONSOLIDADOS*",
         f"• Total OS: *{_fmt_int(kpis.get('total_os', 0))}*",
@@ -213,15 +248,31 @@ def gerar_resumo_whatsapp(
     ]
 
     if eq_unica is not None:
-        status_meta = "✅ META BATIDA" if eq_unica["bateu_meta"] else f"⚠️ Faltam {_fmt_int(eq_unica['saldo_meta'])} OS"
-        linhas.extend(
-            [
-                "",
-                f"👤 *EQUIPE: {eq_unica['nome_equipe']}* ({eq_unica['tipo_veiculo']})",
-                f"• Meta: *{_fmt_int(eq_unica['concluidas'])} / {_fmt_int(eq_unica['meta'])}* ({_fmt_pct(eq_unica['pct_meta'])}) — {status_meta}",
-                f"• Ritmo: *{_fmt_int(eq_unica['dias_trabalhados'])}* dia(s) trabalhado(s) | Média *{str(eq_unica['media_diaria']).replace('.', ',')}* OS/dia",
-            ]
-        )
+        if eh_fat:
+            status_meta = (
+                "✅ META BATIDA"
+                if eq_unica["bateu_meta"]
+                else f"⚠️ Faltam {_fmt_brl(eq_unica['saldo_meta'])}"
+            )
+            media_fat = eq_unica.get("media_diaria_faturamento", 0.0)
+            linhas.extend(
+                [
+                    "",
+                    f"👤 *EQUIPE: {eq_unica['nome_equipe']}* ({eq_unica['tipo_veiculo']})",
+                    f"• Meta: *{_fmt_brl(eq_unica['faturamento'])} / {_fmt_brl(eq_unica['meta'])}* ({_fmt_pct(eq_unica['pct_meta'])}) — {status_meta}",
+                    f"• Ritmo: *{_fmt_int(eq_unica['dias_trabalhados'])}* dia(s) trabalhado(s) | Média *{_fmt_brl(media_fat)}*/dia",
+                ]
+            )
+        else:
+            status_meta = "✅ META BATIDA" if eq_unica["bateu_meta"] else f"⚠️ Faltam {_fmt_int(eq_unica['saldo_meta'])} OS"
+            linhas.extend(
+                [
+                    "",
+                    f"👤 *EQUIPE: {eq_unica['nome_equipe']}* ({eq_unica['tipo_veiculo']})",
+                    f"• Meta: *{_fmt_int(eq_unica['concluidas'])} / {_fmt_int(eq_unica['meta'])}* ({_fmt_pct(eq_unica['pct_meta'])}) — {status_meta}",
+                    f"• Ritmo: *{_fmt_int(eq_unica['dias_trabalhados'])}* dia(s) trabalhado(s) | Média *{str(eq_unica['media_diaria']).replace('.', ',')}* OS/dia",
+                ]
+            )
         top_srv = eq_unica.get("top_servicos") or []
         if top_srv:
             linhas.append("")
@@ -253,13 +304,14 @@ def gerar_resumo_whatsapp(
                 )
 
         if equipes:
-            equipes_rank = _consolidar_equipes_para_ranking(equipes)
+            equipes_rank = _consolidar_equipes_para_ranking(equipes, tipo_meta=tipo_meta_ef)
             linhas.extend(
                 _formatar_bloco_piores_veiculo(
                     equipes_rank,
                     tipo_veiculo="Carro",
                     titulo="🚗 *TOP 10 PIORES EQUIPES — CARRO*",
                     limite=10,
+                    tipo_meta=tipo_meta_ef,
                 )
             )
             linhas.extend(
@@ -268,10 +320,11 @@ def gerar_resumo_whatsapp(
                     tipo_veiculo="Moto",
                     titulo="🏍️ *TOP 10 PIORES EQUIPES — MOTO*",
                     limite=10,
+                    tipo_meta=tipo_meta_ef,
                 )
             )
 
-    linhas.extend(["", f"_Gerado via Bot Corte Sergipe em {agora}_"])
+    linhas.extend(["", f"_Gerado via {nome_sistema} em {agora}_"])
     return "\n".join(linhas)
 
 
@@ -334,23 +387,34 @@ def _desenhar_card_kpi(
 # 2. PDF A4 Clássico (Paisagem — 297 x 210 mm)
 # -----------------------------------------------------------------------------
 class _PDFA4Paisagem(FPDF):
-    def __init__(self, subtitulo: str, rodape_texto: str) -> None:
+    def __init__(
+        self,
+        subtitulo: str,
+        rodape_texto: str,
+        *,
+        nome_sistema: str = "BOT CORTE SERGIPE",
+        titulo_contrato: str = "Contrato Corte & Religacao",
+        cor_primaria: tuple[int, int, int] = _COR_PRIMARIA,
+    ) -> None:
         super().__init__(orientation="L", unit="mm", format="A4")
         self._subtitulo = subtitulo
         self._rodape_texto = rodape_texto
+        self._nome_sistema = nome_sistema
+        self._titulo_contrato = titulo_contrato
+        self._cor_primaria = cor_primaria
         self.set_margins(10.0, 10.0, 10.0)
         self.set_auto_page_break(auto=True, margin=14.0)
 
     def header(self) -> None:
-        self.set_fill_color(*_COR_PRIMARIA)
+        self.set_fill_color(*self._cor_primaria)
         self.rect(0, 0, 297.0, 19.0, style="F")
         self.set_xy(10.0, 3.5)
         self.set_font("Helvetica", "B", 12.0)
         self.set_text_color(*_COR_BRANCO)
-        self.cell(190.0, 6.0, "RELATORIO EXECUTIVO DE PRODUCAO & METAS - BOT CORTE SERGIPE")
+        self.cell(190.0, 6.0, _texto_pdf(f"RELATORIO EXECUTIVO DE PRODUCAO & METAS - {self._nome_sistema}"))
         self.set_font("Helvetica", "", 8.0)
         self.set_text_color(186, 230, 253)
-        self.cell(87.0, 6.0, "Contrato Corte & Religacao", align="R", new_x="LMARGIN", new_y="NEXT")
+        self.cell(87.0, 6.0, _texto_pdf(self._titulo_contrato), align="R", new_x="LMARGIN", new_y="NEXT")
 
         self.set_xy(10.0, 11.0)
         self.set_font("Helvetica", "", 8.0)
@@ -366,23 +430,38 @@ class _PDFA4Paisagem(FPDF):
         self.cell(87.0, 5.0, f"Pagina {self.page_no()}/{{nb}}", align="R")
 
 
-def _desenhar_cabecalho_tabela_a4(pdf: FPDF) -> None:
+def _desenhar_cabecalho_tabela_a4(pdf: FPDF, *, eh_fat: bool = False) -> None:
     pdf.set_fill_color(*_COR_SECUNDARIA)
     pdf.set_text_color(*_COR_BRANCO)
     pdf.set_font("Helvetica", "B", 7.8)
-    colunas = [
-        ("Regional / Equipe (Colaborador)", 74.0, "L"),
-        ("Veic.", 15.0, "C"),
-        ("Total OS", 18.0, "R"),
-        ("Concl.", 18.0, "R"),
-        ("Improd.", 18.0, "R"),
-        ("Exec.%", 17.0, "R"),
-        ("SLA%", 16.0, "R"),
-        ("Faturamento", 28.0, "R"),
-        ("Meta", 16.0, "R"),
-        ("Progresso Meta", 39.0, "C"),
-        ("Media/Dia", 18.0, "R"),
-    ]
+    if eh_fat:
+        colunas = [
+            ("Regional / Equipe (Colaborador)", 68.0, "L"),
+            ("Veic.", 14.0, "C"),
+            ("Total OS", 16.0, "R"),
+            ("Concl.", 16.0, "R"),
+            ("Improd.", 16.0, "R"),
+            ("Exec.%", 16.0, "R"),
+            ("SLA%", 15.0, "R"),
+            ("Faturamento", 28.0, "R"),
+            ("Meta (R$)", 26.0, "R"),
+            ("Progresso Meta", 39.0, "C"),
+            ("Media R$/Dia", 23.0, "R"),
+        ]
+    else:
+        colunas = [
+            ("Regional / Equipe (Colaborador)", 74.0, "L"),
+            ("Veic.", 15.0, "C"),
+            ("Total OS", 18.0, "R"),
+            ("Concl.", 18.0, "R"),
+            ("Improd.", 18.0, "R"),
+            ("Exec.%", 17.0, "R"),
+            ("SLA%", 16.0, "R"),
+            ("Faturamento", 28.0, "R"),
+            ("Meta", 16.0, "R"),
+            ("Progresso Meta", 39.0, "C"),
+            ("Media/Dia", 18.0, "R"),
+        ]
     for tit, larg, align in colunas:
         pdf.cell(larg, 6.5, _texto_pdf(tit), align=align, fill=True)
     pdf.ln()
@@ -392,16 +471,38 @@ def gerar_pdf_a4_paisagem(
     dados_painel: dict[str, Any],
     *,
     filtros: dict[str, Any] | None = None,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
+    nome_sistema: str = "BOT CORTE SERGIPE",
+    titulo_contrato: str = "Contrato Corte & Religacao",
+    tipo_meta: str | None = None,
 ) -> bytes:
     """Gera relatório executivo em PDF A4 paisagem (297x210mm) com tabela hierárquica e barras de meta."""
     agora = datetime.now().strftime("%d/%m/%Y %H:%M")
-    metas = metas_config or dados_painel.get("metas_aplicadas") or {"Moto": 500, "Carro": 60}
+    tipo_meta_ef = (
+        "faturamento"
+        if str(tipo_meta or dados_painel.get("tipo_meta") or "").strip().lower() == "faturamento"
+        else "os"
+    )
+    eh_fat = tipo_meta_ef == "faturamento"
+    metas = metas_config or dados_painel.get("metas_aplicadas") or (
+        {"Moto": 10000, "Carro": 24000} if eh_fat else {"Moto": 500, "Carro": 60}
+    )
+    meta_moto_txt = _fmt_brl(metas.get("Moto", 10000)) if eh_fat else _fmt_int(metas.get("Moto", 500))
+    meta_carro_txt = _fmt_brl(metas.get("Carro", 24000)) if eh_fat else _fmt_int(metas.get("Carro", 60))
     subtitulo = (
         f"{_resumo_filtros_texto(dados_painel, filtros)}  |  "
-        f"Metas: Moto {_fmt_int(metas.get('Moto', 500))} / Carro {_fmt_int(metas.get('Carro', 60))}"
+        f"Metas: Moto {meta_moto_txt} / Carro {meta_carro_txt}"
     )
-    pdf = _PDFA4Paisagem(subtitulo, f"Bot Corte Sergipe - Emitido em {agora}")
+    eh_cadastro = "CADASTRO" in nome_sistema.upper() or "CADASTRO" in titulo_contrato.upper()
+    cor_tema = (76, 29, 149) if eh_cadastro else _COR_PRIMARIA
+    rodape_nome = "Bot Cadastro Sergipe" if eh_cadastro else "Bot Corte Sergipe"
+    pdf = _PDFA4Paisagem(
+        subtitulo,
+        f"{rodape_nome} - Emitido em {agora}",
+        nome_sistema=nome_sistema,
+        titulo_contrato=titulo_contrato,
+        cor_primaria=cor_tema,
+    )
     pdf.alias_nb_pages()
     pdf.add_page()
 
@@ -419,7 +520,7 @@ def gerar_pdf_a4_paisagem(
         ("Improdutivas", _fmt_int(kpis.get("improdutivas", 0)), _COR_VERMELHO),
         ("Taxa Execucao", _fmt_pct(kpis.get("taxa_execucao_pct", 0.0)), _COR_ACENTO),
         ("SLA no Prazo", _fmt_pct(kpis.get("sla_pct")), _COR_AMBAR),
-        ("Faturamento", _fmt_brl(kpis.get("faturamento_total", 0.0)), _COR_PRIMARIA),
+        ("Faturamento", _fmt_brl(kpis.get("faturamento_total", 0.0)), cor_tema),
     ]
     for idx, (tit, val, cor) in enumerate(cards_spec):
         _desenhar_card_kpi(
@@ -436,93 +537,113 @@ def gerar_pdf_a4_paisagem(
         )
 
     pdf.set_y(y_kpi + card_h + 4.5)
-    _desenhar_cabecalho_tabela_a4(pdf)
+    _desenhar_cabecalho_tabela_a4(pdf, eh_fat=eh_fat)
+
+    w_nome = 68.0 if eh_fat else 74.0
+    w_veic = 14.0 if eh_fat else 15.0
+    w_num = 16.0 if eh_fat else 18.0
+    w_exec = 16.0 if eh_fat else 17.0
+    w_sla = 15.0 if eh_fat else 16.0
+    w_fat = 28.0
+    w_meta = 26.0 if eh_fat else 16.0
+    w_prog = 39.0
+    w_med = 23.0 if eh_fat else 18.0
+    x_prog = 10.0 + w_nome + w_veic + 3 * w_num + w_exec + w_sla + w_fat + w_meta
+    x_med = x_prog + w_prog
 
     for reg in regionais:
         if pdf.get_y() > 184.0:
             pdf.add_page()
-            _desenhar_cabecalho_tabela_a4(pdf)
+            _desenhar_cabecalho_tabela_a4(pdf, eh_fat=eh_fat)
 
         # Linha de subtotal da Regional
         y_reg = pdf.get_y()
         pdf.set_fill_color(*_COR_FUNDO_REG)
-        pdf.set_text_color(*_COR_PRIMARIA)
+        pdf.set_text_color(*cor_tema)
         pdf.set_font("Helvetica", "B", 7.8)
         pdf.cell(
-            74.0,
+            w_nome,
             6.2,
-            _texto_pdf(f"REGIONAL: {reg['regional'].upper()} ({reg['total_equipes']} eq.)", max_len=40),
+            _texto_pdf(f"REGIONAL: {reg['regional'].upper()} ({reg['total_equipes']} eq.)", max_len=36 if eh_fat else 40),
             fill=True,
         )
-        pdf.cell(15.0, 6.2, f"{reg['equipes_bateram_meta']}/{reg['total_equipes']}", align="C", fill=True)
-        pdf.cell(18.0, 6.2, _fmt_int(reg["total_os"]), align="R", fill=True)
-        pdf.cell(18.0, 6.2, _fmt_int(reg["concluidas"]), align="R", fill=True)
-        pdf.cell(18.0, 6.2, _fmt_int(reg["improdutivas"]), align="R", fill=True)
-        pdf.cell(17.0, 6.2, _fmt_pct(reg["taxa_execucao_pct"]), align="R", fill=True)
-        pdf.cell(16.0, 6.2, _fmt_pct(reg["sla_pct"]), align="R", fill=True)
-        pdf.cell(28.0, 6.2, _fmt_brl(reg["faturamento"]), align="R", fill=True)
-        pdf.cell(16.0, 6.2, _fmt_int(reg["meta_total"]), align="R", fill=True)
-        pdf.cell(39.0, 6.2, "", fill=True)
-        _desenhar_barra_progresso(pdf, 10.0 + 220.0 + 1.5, y_reg + 1.5, 22.0, 3.2, reg["pct_meta"])
-        pdf.set_xy(10.0 + 220.0 + 24.5, y_reg)
+        pdf.cell(w_veic, 6.2, f"{reg['equipes_bateram_meta']}/{reg['total_equipes']}", align="C", fill=True)
+        pdf.cell(w_num, 6.2, _fmt_int(reg["total_os"]), align="R", fill=True)
+        pdf.cell(w_num, 6.2, _fmt_int(reg["concluidas"]), align="R", fill=True)
+        pdf.cell(w_num, 6.2, _fmt_int(reg["improdutivas"]), align="R", fill=True)
+        pdf.cell(w_exec, 6.2, _fmt_pct(reg["taxa_execucao_pct"]), align="R", fill=True)
+        pdf.cell(w_sla, 6.2, _fmt_pct(reg["sla_pct"]), align="R", fill=True)
+        pdf.cell(w_fat, 6.2, _fmt_brl(reg["faturamento"]), align="R", fill=True)
+        meta_reg_txt = _fmt_brl(reg["meta_total"]) if eh_fat else _fmt_int(reg["meta_total"])
+        pdf.cell(w_meta, 6.2, meta_reg_txt, align="R", fill=True)
+        pdf.cell(w_prog, 6.2, "", fill=True)
+        _desenhar_barra_progresso(pdf, x_prog + 1.5, y_reg + 1.5, 22.0, 3.2, reg["pct_meta"])
+        pdf.set_xy(x_prog + 24.5, y_reg)
         pdf.set_text_color(*_cor_progresso(reg["pct_meta"]))
         pdf.cell(14.5, 6.2, _fmt_pct(reg["pct_meta"]), align="R")
-        pdf.set_xy(10.0 + 259.0, y_reg)
-        pdf.set_text_color(*_COR_PRIMARIA)
-        pdf.cell(18.0, 6.2, "-", align="R", fill=True)
+        pdf.set_xy(x_med, y_reg)
+        pdf.set_text_color(*cor_tema)
+        pdf.cell(w_med, 6.2, "-", align="R", fill=True)
         pdf.ln()
 
         # Linhas das equipes da Regional
         for i, eq in enumerate(reg.get("equipes") or []):
             if pdf.get_y() > 188.0:
                 pdf.add_page()
-                _desenhar_cabecalho_tabela_a4(pdf)
+                _desenhar_cabecalho_tabela_a4(pdf, eh_fat=eh_fat)
 
             y_row = pdf.get_y()
             pdf.set_fill_color(*(_COR_ZEBRA if i % 2 == 0 else _COR_BRANCO))
             pdf.set_text_color(*_COR_TEXTO)
             pdf.set_font("Helvetica", "", 7.5)
             cod_prefix = f"[{eq['codigo_equipe_norm']}] " if eq.get("codigo_equipe_norm") else ""
-            pdf.cell(74.0, 5.6, _texto_pdf(f"   {cod_prefix}{eq['nome_equipe']}", max_len=42), fill=True)
-            pdf.cell(15.0, 5.6, eq["tipo_veiculo"], align="C", fill=True)
-            pdf.cell(18.0, 5.6, _fmt_int(eq["total_os"]), align="R", fill=True)
-            pdf.cell(18.0, 5.6, _fmt_int(eq["concluidas"]), align="R", fill=True)
-            pdf.cell(18.0, 5.6, _fmt_int(eq["improdutivas"]), align="R", fill=True)
-            pdf.cell(17.0, 5.6, _fmt_pct(eq["taxa_execucao_pct"]), align="R", fill=True)
-            pdf.cell(16.0, 5.6, _fmt_pct(eq["sla_pct"]), align="R", fill=True)
-            pdf.cell(28.0, 5.6, _fmt_brl(eq["faturamento"]), align="R", fill=True)
-            pdf.cell(16.0, 5.6, _fmt_int(eq["meta"]), align="R", fill=True)
-            pdf.cell(39.0, 5.6, "", fill=True)
-            _desenhar_barra_progresso(pdf, 10.0 + 220.0 + 1.5, y_row + 1.4, 22.0, 2.8, eq["pct_meta"])
-            pdf.set_xy(10.0 + 220.0 + 24.5, y_row)
+            pdf.cell(w_nome, 5.6, _texto_pdf(f"   {cod_prefix}{eq['nome_equipe']}", max_len=38 if eh_fat else 42), fill=True)
+            pdf.cell(w_veic, 5.6, eq["tipo_veiculo"], align="C", fill=True)
+            pdf.cell(w_num, 5.6, _fmt_int(eq["total_os"]), align="R", fill=True)
+            pdf.cell(w_num, 5.6, _fmt_int(eq["concluidas"]), align="R", fill=True)
+            pdf.cell(w_num, 5.6, _fmt_int(eq["improdutivas"]), align="R", fill=True)
+            pdf.cell(w_exec, 5.6, _fmt_pct(eq["taxa_execucao_pct"]), align="R", fill=True)
+            pdf.cell(w_sla, 5.6, _fmt_pct(eq["sla_pct"]), align="R", fill=True)
+            pdf.cell(w_fat, 5.6, _fmt_brl(eq["faturamento"]), align="R", fill=True)
+            meta_eq_txt = _fmt_brl(eq["meta"]) if eh_fat else _fmt_int(eq["meta"])
+            pdf.cell(w_meta, 5.6, meta_eq_txt, align="R", fill=True)
+            pdf.cell(w_prog, 5.6, "", fill=True)
+            _desenhar_barra_progresso(pdf, x_prog + 1.5, y_row + 1.4, 22.0, 2.8, eq["pct_meta"])
+            pdf.set_xy(x_prog + 24.5, y_row)
             pdf.set_font("Helvetica", "B", 7.3)
             pdf.set_text_color(*_cor_progresso(eq["pct_meta"]))
             pdf.cell(14.5, 5.6, _fmt_pct(eq["pct_meta"]), align="R")
-            pdf.set_xy(10.0 + 259.0, y_row)
+            pdf.set_xy(x_med, y_row)
             pdf.set_font("Helvetica", "", 7.5)
             pdf.set_text_color(*_COR_TEXTO)
-            pdf.cell(18.0, 5.6, str(eq["media_diaria"]).replace(".", ","), align="R", fill=True)
+            med_txt = (
+                _fmt_brl(eq.get("media_diaria_faturamento", 0.0))
+                if eh_fat
+                else str(eq["media_diaria"]).replace(".", ",")
+            )
+            pdf.cell(w_med, 5.6, med_txt, align="R", fill=True)
             pdf.ln()
 
     # Total Geral
     if pdf.get_y() > 186.0:
         pdf.add_page()
-        _desenhar_cabecalho_tabela_a4(pdf)
+        _desenhar_cabecalho_tabela_a4(pdf, eh_fat=eh_fat)
 
-    pdf.set_fill_color(*_COR_PRIMARIA)
+    pdf.set_fill_color(*cor_tema)
     pdf.set_text_color(*_COR_BRANCO)
     pdf.set_font("Helvetica", "B", 8.0)
-    pdf.cell(74.0, 6.8, f"TOTAL GERAL ({kpis.get('total_equipes', 0)} equipes)", fill=True)
-    pdf.cell(15.0, 6.8, f"{kpis.get('equipes_bateram_meta', 0)}/{kpis.get('total_equipes', 0)}", align="C", fill=True)
-    pdf.cell(18.0, 6.8, _fmt_int(kpis.get("total_os", 0)), align="R", fill=True)
-    pdf.cell(18.0, 6.8, _fmt_int(kpis.get("concluidas", 0)), align="R", fill=True)
-    pdf.cell(18.0, 6.8, _fmt_int(kpis.get("improdutivas", 0)), align="R", fill=True)
-    pdf.cell(17.0, 6.8, _fmt_pct(kpis.get("taxa_execucao_pct", 0.0)), align="R", fill=True)
-    pdf.cell(16.0, 6.8, _fmt_pct(kpis.get("sla_pct")), align="R", fill=True)
-    pdf.cell(28.0, 6.8, _fmt_brl(kpis.get("faturamento_total", 0.0)), align="R", fill=True)
-    pdf.cell(16.0, 6.8, _fmt_int(kpis.get("meta_total", 0)), align="R", fill=True)
-    pdf.cell(39.0, 6.8, _fmt_pct(kpis.get("pct_meta_geral", 0.0)), align="C", fill=True)
-    pdf.cell(18.0, 6.8, "-", align="R", fill=True)
+    pdf.cell(w_nome, 6.8, f"TOTAL GERAL ({kpis.get('total_equipes', 0)} equipes)", fill=True)
+    pdf.cell(w_veic, 6.8, f"{kpis.get('equipes_bateram_meta', 0)}/{kpis.get('total_equipes', 0)}", align="C", fill=True)
+    pdf.cell(w_num, 6.8, _fmt_int(kpis.get("total_os", 0)), align="R", fill=True)
+    pdf.cell(w_num, 6.8, _fmt_int(kpis.get("concluidas", 0)), align="R", fill=True)
+    pdf.cell(w_num, 6.8, _fmt_int(kpis.get("improdutivas", 0)), align="R", fill=True)
+    pdf.cell(w_exec, 6.8, _fmt_pct(kpis.get("taxa_execucao_pct", 0.0)), align="R", fill=True)
+    pdf.cell(w_sla, 6.8, _fmt_pct(kpis.get("sla_pct")), align="R", fill=True)
+    pdf.cell(w_fat, 6.8, _fmt_brl(kpis.get("faturamento_total", 0.0)), align="R", fill=True)
+    meta_geral_txt = _fmt_brl(kpis.get("meta_total", 0)) if eh_fat else _fmt_int(kpis.get("meta_total", 0))
+    pdf.cell(w_meta, 6.8, meta_geral_txt, align="R", fill=True)
+    pdf.cell(w_prog, 6.8, _fmt_pct(kpis.get("pct_meta_geral", 0.0)), align="C", fill=True)
+    pdf.cell(w_med, 6.8, "-", align="R", fill=True)
     pdf.ln()
 
     return bytes(pdf.output())
