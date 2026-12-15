@@ -34,7 +34,6 @@ from dominio.corte.banco import reconstruir_banco_completo
 _SENTINELAS_LGPD = (
     "MARIA_CONFIDENCIAL_LGPD",
     "RUA_SECRETA_MORADOR_999",
-    "MATRICULA_PRIVADA_888",
     "HIDRO_SIGILOSO_777",
     "REFERENCIA_CASA_AZUL_666",
     "PARECER_SENSIVEL_555",
@@ -52,6 +51,8 @@ def _linha_base(
     equipe: str,
     status: str = "Concluído",
     tipo_atividade: str = "Suspensão",
+    descricao_servico: str = "CORTE NO RAMAL",
+    matricula: str = "MAT-888001",
     coord_x: str = "-37.05000",
     coord_y: str = "-10.91670",
     bairro: str = "Centro",
@@ -75,8 +76,8 @@ def _linha_base(
         "descricao_solicitacao": "Corte padrão",
         "tipo_atividade": tipo_atividade,
         "ordem_servico": ordem_servico,
-        "descricao_servico": "CORTE NO RAMAL",
-        "matricula_unidade_comercial": "MATRICULA_PRIVADA_888",
+        "descricao_servico": descricao_servico,
+        "matricula_unidade_comercial": matricula,
         "hidrometro": "HIDRO_SIGILOSO_777",
         "motivo_nao_execucao": motivo,
         "motivo_nao_execucao (padronizado)": motivo,
@@ -234,6 +235,8 @@ def banco_auditoria(tmp_path: Path) -> Path:
             duracao="00:05",
             ordem_servico="OS_SEM_GPS_VAZIO",
             equipe="SER104T",
+            descricao_servico="",
+            matricula="MAT-999002",
             coord_x="",
             coord_y="",
         )
@@ -391,17 +394,48 @@ def test_filtros_busca_paginacao_maps_e_lgpd(banco_auditoria: Path) -> None:
     assert len(pag2["itens"]) == 1
     assert pag2["inicio_item"] == 3 and pag2["fim_item"] == 3
 
-    # Sem GPS não tem link do Google Maps
+    # Sem GPS não tem link do Google Maps e valida fallback de tipo_servico + busca por matrícula
     res_sem = detectar_anomalias_banco(
         banco_auditoria,
         ciclo="10/10/2026",
         tipos_anomalia=[ANOMALIA_SEM_GPS],
     )
     assert all(item["google_maps_url"] == "" for item in res_sem["anomalias"])
+    por_os_sem = {item["ordem_servico"]: item for item in res_sem["anomalias"]}
+    assert por_os_sem["OS_SEM_GPS_VAZIO"]["matricula"] == "MAT-999002"
+    assert por_os_sem["OS_SEM_GPS_VAZIO"]["tipo_servico"] == "Suspensão"
+    assert por_os_sem["OS_SEM_GPS_FORA_SE"]["matricula"] == "MAT-888001"
+    assert por_os_sem["OS_SEM_GPS_FORA_SE"]["tipo_servico"] == "CORTE NO RAMAL"
+
+    res_busca_mat = detectar_anomalias_banco(
+        banco_auditoria,
+        ciclo="10/10/2026",
+        busca_texto="MAT-999002",
+    )
+    assert [item["ordem_servico"] for item in res_busca_mat["anomalias"]] == ["OS_SEM_GPS_VAZIO"]
+
+    res_busca_srv = detectar_anomalias_banco(
+        banco_auditoria,
+        ciclo="10/10/2026",
+        tipos_anomalia=[ANOMALIA_SEM_GPS],
+        busca_texto="corte no ramal",
+    )
+    assert [item["ordem_servico"] for item in res_busca_srv["anomalias"]] == ["OS_SEM_GPS_FORA_SE"]
+
+    from dominio.corte.ui_auditoria import _filtrar_anomalias_local
+
+    filtrada_mat_ui = _filtrar_anomalias_local(res_sem["anomalias"], [], "999002")
+    assert [item["ordem_servico"] for item in filtrada_mat_ui] == ["OS_SEM_GPS_VAZIO"]
+    filtrada_srv_ui = _filtrar_anomalias_local(res_sem["anomalias"], [], "corte no ramal")
+    assert [item["ordem_servico"] for item in filtrada_srv_ui] == ["OS_SEM_GPS_FORA_SE"]
 
     # Blindagem LGPD: nenhuma sentinela pessoal pode vazar no payload nem no CSV exportado
     res_full = detectar_anomalias_banco(banco_auditoria, ciclo="10/10/2026")
     csv_texto = gerar_csv_anomalias(res_full["anomalias"]).decode("utf-8-sig")
+    assert "Matrícula" in csv_texto
+    assert "Tipo de Serviço" in csv_texto
+    assert "MAT-999002" in csv_texto
+    assert "CORTE NO RAMAL" in csv_texto
     payload_str = str(res_full)
     for sentinela in _SENTINELAS_LGPD:
         assert sentinela not in payload_str
@@ -590,6 +624,7 @@ def test_carregar_extracao_parcial_toa_enriquece_equipes_e_bloqueia_lgpd(
                 "coordenada_y": "-10.92500",
                 "nome_morador": "MARIA_CONFIDENCIAL_LGPD",
                 "endereco": "RUA_SECRETA_MORADOR_999",
+                "matricula_unidade_comercial": "MATRICULA_PRIVADA_888",
                 "hidrometro": "HIDRO_SIGILOSO_777",
             }
         ]
@@ -609,6 +644,7 @@ def test_carregar_extracao_parcial_toa_enriquece_equipes_e_bloqueia_lgpd(
 
     # Garante blindagem LGPD
     reg_str = str(registros)
+    assert "MATRICULA_PRIVADA_888" not in reg_str
     for sentinela in _SENTINELAS_LGPD:
         assert sentinela not in reg_str
 

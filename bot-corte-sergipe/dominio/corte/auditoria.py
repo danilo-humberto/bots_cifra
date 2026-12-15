@@ -19,9 +19,10 @@ Responsabilidades:
 
 Privacidade (LGPD):
 - Todas as consultas rodam estritamente no DuckDB local (`read_only=True`) ou em memória.
-- Nenhuma das 9 colunas pessoais de moradores (`nome_morador`, `endereco`,
-  `matricula_unidade_comercial`, `hidrometro`, `referencia`, `historico_movimentacao`,
-  `parecer`) é lida, retornada ou exportada.
+- Nenhuma das colunas pessoais de moradores (`nome_morador`, `endereco`, `hidrometro`,
+  `referencia`, `historico_movimentacao`, `parecer`) é lida, retornada ou exportada.
+- A coluna `matricula_unidade_comercial` é exibida exclusivamente na auditoria local
+  (tabela paginada e CSV local), sem jamais trafegar para a API da IA ou relatórios executivos.
 - Nenhuma coordenada ou registro operacional trafega para a API da IA.
 """
 
@@ -159,6 +160,7 @@ COLUNAS_EXPORTACAO_ANOMALIAS: tuple[tuple[str, str], ...] = (
     ("data", "Data"),
     ("inicio_fim", "Horário (Início - Fim)"),
     ("ordem_servico", "Ordem de Serviço"),
+    ("matricula", "Matrícula"),
     ("equipe", "Equipe / Colaborador"),
     ("codigo_equipe", "Código Equipe"),
     ("tipo_veiculo", "Veículo"),
@@ -166,6 +168,7 @@ COLUNAS_EXPORTACAO_ANOMALIAS: tuple[tuple[str, str], ...] = (
     ("cidade", "Cidade"),
     ("bairro", "Bairro"),
     ("tipo_atividade", "Tipo de Atividade"),
+    ("tipo_servico", "Tipo de Serviço"),
     ("status_atividade", "Status"),
     ("detalhe", "Detalhe do Desvio"),
     ("lat", "Latitude"),
@@ -453,8 +456,9 @@ def detectar_anomalias_banco(
     """Executa os 5 detectores de anomalias operacionais diretamente via SQL no DuckDB.
 
     Privacidade (LGPD): consulta estritamente local (`read_only=True`); jamais lê colunas
-    pessoais de moradores (`nome_morador`, `endereco`, `matricula_unidade_comercial`,
-    `hidrometro`, `referencia`, `historico_movimentacao`, `parecer`).
+    pessoais de moradores (`nome_morador`, `endereco`, `hidrometro`, `referencia`,
+    `historico_movimentacao`, `parecer`). A coluna `matricula_unidade_comercial` é exposta
+    exclusivamente na auditoria local (tabela e CSV), sem trafegar para a API da IA.
     """
     cfg = parametros or ParametrosAuditoria()
     ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
@@ -568,6 +572,7 @@ def detectar_anomalias_banco(
                 TRIM(COALESCE(f.inicio_fim, '')) AS inicio_fim,
                 TRIM(COALESCE(f.duracao, '')) AS duracao,
                 TRIM(COALESCE(f.ordem_servico, '')) AS ordem_servico,
+                TRIM(COALESCE(CAST(f.matricula_unidade_comercial AS VARCHAR), '')) AS matricula,
                 TRIM(COALESCE(f.status_atividade, '')) AS status_atividade,
                 TRIM(COALESCE(f._status_norm, '')) AS status_norm,
                 TRIM(COALESCE(f.tipo_atividade, '')) AS tipo_atividade,
@@ -656,7 +661,9 @@ def detectar_anomalias_banco(
                     WHEN b.tem_coord_bruta THEN 'Coordenada inválida ou fora de Sergipe (ciclo com ' || CAST(c.cobertura_gps_pct AS VARCHAR) || '% GPS)'
                     ELSE 'Registro sem coordenada GPS (ciclo com ' || CAST(c.cobertura_gps_pct AS VARCHAR) || '% GPS)'
                 END AS detalhe,
-                CAST(c.cobertura_gps_pct AS DOUBLE) AS metrica_valor
+                CAST(c.cobertura_gps_pct AS DOUBLE) AS metrica_valor,
+                b.matricula,
+                b.descricao_servico
             FROM base AS b
             JOIN cobertura_ciclo AS c ON b.ciclo = c.ciclo
             WHERE (b.lat IS NULL OR b.lon IS NULL)
@@ -681,7 +688,9 @@ def detectar_anomalias_banco(
                 cidade, bairro, tipo_atividade, status_atividade, lat, lon,
                 CAST(qtd_mesma_coord AS VARCHAR) || ' baixas na mesma coordenada exata no dia ('
                     || CAST(ROUND(lat, 5) AS VARCHAR) || ', ' || CAST(ROUND(lon, 5) AS VARCHAR) || ')' AS detalhe,
-                CAST(qtd_mesma_coord AS DOUBLE) AS metrica_valor
+                CAST(qtd_mesma_coord AS DOUBLE) AS metrica_valor,
+                matricula,
+                descricao_servico
             FROM coord_cnt
             WHERE qtd_mesma_coord >= ?
         ),
@@ -714,7 +723,9 @@ def detectar_anomalias_banco(
                     ELSE
                         'OS registrada com duração zerada (00:00)'
                 END AS detalhe,
-                CAST(GREATEST(qtd_mesmo_minuto, CASE WHEN eh_duracao_zero THEN 1 ELSE 0 END) AS DOUBLE) AS metrica_valor
+                CAST(GREATEST(qtd_mesmo_minuto, CASE WHEN eh_duracao_zero THEN 1 ELSE 0 END) AS DOUBLE) AS metrica_valor,
+                matricula,
+                descricao_servico
             FROM rajada_cnt
             WHERE qtd_mesmo_minuto >= ?
                OR (? AND eh_duracao_zero)
@@ -782,7 +793,9 @@ def detectar_anomalias_banco(
                 CASE
                     WHEN intervalo_min <= 0 THEN 999.0 + dist_km
                     ELSE ROUND(dist_km / (intervalo_min / 60.0), 1)
-                END AS metrica_valor
+                END AS metrica_valor,
+                matricula,
+                descricao_servico
             FROM desl_calc
             WHERE dist_km >= ?
               AND (
@@ -830,7 +843,9 @@ def detectar_anomalias_banco(
                 cidade, bairro, tipo_atividade, status_atividade, lat, lon,
                 'Sequência de ' || CAST(tam_seq AS VARCHAR) || ' improdutivas consecutivas (item '
                     || CAST(pos_seq AS VARCHAR) || '/' || CAST(tam_seq AS VARCHAR) || ')' AS detalhe,
-                CAST(tam_seq AS DOUBLE) AS metrica_valor
+                CAST(tam_seq AS DOUBLE) AS metrica_valor,
+                matricula,
+                descricao_servico
             FROM seq_contagem
             WHERE tam_seq >= ?
         ),
@@ -869,7 +884,9 @@ def detectar_anomalias_banco(
             lat,
             lon,
             detalhe,
-            metrica_valor
+            metrica_valor,
+            matricula,
+            descricao_servico
         FROM todas_anomalias
         ORDER BY
             data_iso DESC NULLS LAST,
@@ -1014,10 +1031,15 @@ def detectar_anomalias_banco(
         detalhe = str(r[17] or "")
         cidade = str(r[11] or "")
         bairro = str(r[12] or "")
+        tipo_atividade = str(r[13] or "")
+        matricula = str(r[19] or "")
+        descricao_servico = str(r[20] or "")
+        tipo_servico = descricao_servico or tipo_atividade
 
         if termo_busca:
             palheiro = _normalizar_busca(
-                f"{ordem_servico} {equipe_nome} {cod_eq} {bairro} {cidade} {detalhe} {meta_t['rotulo']}"
+                f"{ordem_servico} {matricula} {equipe_nome} {cod_eq} {bairro} {cidade} "
+                f"{tipo_atividade} {descricao_servico} {detalhe} {meta_t['rotulo']}"
             )
             if termo_busca not in palheiro:
                 continue
@@ -1034,13 +1056,16 @@ def detectar_anomalias_banco(
                 "data": _formatar_data_br(data_iso, data_orig),
                 "inicio_fim": inicio_fim,
                 "ordem_servico": ordem_servico or "—",
+                "matricula": matricula or "—",
                 "equipe": equipe_nome or "Sem equipe",
                 "codigo_equipe": cod_eq,
                 "tipo_veiculo": veic_ef,
                 "regional": str(r[10] or ""),
                 "cidade": cidade,
                 "bairro": bairro,
-                "tipo_atividade": str(r[13] or ""),
+                "tipo_atividade": tipo_atividade,
+                "descricao_servico": descricao_servico,
+                "tipo_servico": tipo_servico or "—",
                 "status_atividade": str(r[14] or ""),
                 "lat": lat,
                 "lon": lon,

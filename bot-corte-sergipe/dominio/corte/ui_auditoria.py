@@ -164,8 +164,9 @@ def _filtrar_anomalias_local(
             continue
         if termo:
             texto = (
-                f"{item['ordem_servico']} {item['equipe']} {item['codigo_equipe']} "
-                f"{item['bairro']} {item['cidade']} {item['detalhe']} {item['tipo_rotulo']}"
+                f"{item['ordem_servico']} {item.get('matricula', '')} {item['equipe']} {item['codigo_equipe']} "
+                f"{item['bairro']} {item['cidade']} {item.get('tipo_servico', '')} "
+                f"{item.get('tipo_atividade', '')} {item['detalhe']} {item['tipo_rotulo']}"
             ).casefold()
             if termo not in texto:
                 continue
@@ -326,8 +327,8 @@ def _renderizar_aba_anomalias(
         )
     with c_f2:
         busca_texto = st.text_input(
-            "Buscar por OS, Equipe ou Bairro",
-            placeholder="Ex.: 987654, ALBANIR, Farolândia...",
+            "Buscar por OS, Matrícula, Equipe, Serviço ou Bairro",
+            placeholder="Ex.: 987654, matrícula, ALBANIR, suspensão...",
             key="aud_busca_texto",
         )
     with c_f3:
@@ -408,10 +409,17 @@ def _renderizar_aba_anomalias(
                 "Anomalia": item["tipo_badge"],
                 "Sev.": item["severidade"],
                 "OS": item["ordem_servico"],
+                "Matrícula": item.get("matricula") or "—",
                 "Data": item["data"],
                 "Horário": item["inicio_fim"] or "—",
                 "Equipe": item["equipe"],
                 "Veículo": item["tipo_veiculo"],
+                "Tipo de Serviço": (
+                    item.get("tipo_servico")
+                    or item.get("descricao_servico")
+                    or item.get("tipo_atividade")
+                    or "—"
+                ),
                 "Status": item["status_atividade"],
                 "Bairro / Cidade": local_txt,
                 "Detalhe do Desvio": item["detalhe"],
@@ -427,7 +435,9 @@ def _renderizar_aba_anomalias(
         height=min(520, 44 + 35 * min(len(df_pag), 13)),
         column_config={
             "Sev.": st.column_config.TextColumn("Sev.", width="small"),
+            "Matrícula": st.column_config.TextColumn("Matrícula", width="small"),
             "Veículo": st.column_config.TextColumn("Veículo", width="small"),
+            "Tipo de Serviço": st.column_config.TextColumn("Tipo de Serviço", width="medium"),
             "Google Maps": st.column_config.LinkColumn("Google Maps", display_text="🗺️ Abrir Maps"),
         },
     )
