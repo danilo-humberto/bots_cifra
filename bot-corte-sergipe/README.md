@@ -1,6 +1,6 @@
 # Bot Corte Sergipe — Plataforma Analítica Multi-Contrato (DuckDB + Gemini)
 
-Plataforma analítica local em Python + Streamlit + DuckDB + Google Gemini para acompanhamento operacional, tático e gerencial de contratos de campo em Sergipe (**⚡ Corte & Religação** e **📋 FTE & Recadastro**), preparada para bases volumosas (750k+ linhas) com precisão matemática determinística e privacidade por arquitetura (LGPD).
+Plataforma analítica local em Python + Streamlit + DuckDB + Google Gemini para acompanhamento operacional, tático e gerencial de contratos de campo em Sergipe (**⚡ Corte & Religação** e **📋 FTE**), preparada para bases volumosas (750k+ linhas) com precisão matemática determinística e privacidade por arquitetura (LGPD).
 
 ---
 
@@ -9,7 +9,7 @@ Plataforma analítica local em Python + Streamlit + DuckDB + Google Gemini para 
 1. [Arquitetura Multi-Contrato e Matriz de Capacidades](#1-arquitetura-multi-contrato-e-matriz-de-capacidades)
 2. [Princípios Arquiteturais e Privacidade (LGPD)](#2-princípios-arquiteturais-e-privacidade-lgpd)
 3. [Regras de Negócio — Contrato Corte & Religação](#3-regras-de-negócio--contrato-corte--religação)
-4. [Regras de Negócio — Contrato FTE & Recadastro (Se Liga)](#4-regras-de-negócio--contrato-fte--recadastro-se-liga)
+4. [Regras de Negócio — Contrato FTE](#4-regras-de-negócio--contrato-fte)
 5. [Regras de Mapa, Rota do Dia e Seleção em Laço](#5-regras-de-mapa-rota-do-dia-e-seleção-em-laço)
 6. [Regras de Auditoria de Campo e Monitoramento Híbrido](#6-regras-de-auditoria-de-campo-e-monitoramento-híbrido)
 7. [Visões da Interface (Streamlit)](#7-visões-da-interface-streamlit)
@@ -22,7 +22,7 @@ Plataforma analítica local em Python + Streamlit + DuckDB + Google Gemini para 
 
 O sistema opera com **isolamento físico completo** entre contratos (definido em [`contratos.py`](contratos.py)). Ao abrir a aplicação, o usuário seleciona o contrato desejado (ou alterna pela barra lateral com limpeza automática de sessão e filtros):
 
-| Aspecto | ⚡ Corte & Religação | 📋 FTE & Recadastro (Se Liga) |
+| Aspecto | ⚡ Corte & Religação | 📋 FTE |
 | :--- | :--- | :--- |
 | **Banco DuckDB isolado** | `producao_corte.duckdb` | `producao_fte_recadastro.duckdb` |
 | **Configuração persistente** | `config.json` | `config_fte.json` |
@@ -35,7 +35,7 @@ O sistema opera com **isolamento físico completo** entre contratos (definido em
 | **Coordenadas GPS** | Sim | Sim |
 | **Conversão de Vendas (%)** | Não (usa Taxa de Execução %) | Sim (`Se Liga - Recadastro`) |
 
-**Regra de Transparência (Matriz de Capacidades):** sempre que um usuário pergunta ou tenta filtrar um indicador que não existe na base do contrato ativo (por exemplo, perguntar sobre *Faturamento em R$* ou *SLA* no contrato *FTE & Recadastro*, ou *Conversão de Vendas* no contrato *Corte & Religação*), a interface e o chatbot informam de forma amigável que o campo não existe naquela base e sugerem os indicadores equivalentes disponíveis — nunca inventando nem aproximando valores.
+**Regra de Transparência (Matriz de Capacidades):** sempre que um usuário pergunta ou tenta filtrar um indicador que não existe na base do contrato ativo (por exemplo, perguntar sobre *Faturamento em R$* ou *SLA* no contrato *FTE*, ou *Conversão de Vendas* no contrato *Corte & Religação*), a interface e o chatbot informam de forma amigável que o campo não existe naquela base e sugerem os indicadores equivalentes disponíveis — nunca inventando nem aproximando valores.
 
 ---
 
@@ -51,13 +51,13 @@ Para perguntas cruzadas (*ad-hoc*) que não estão cobertas pelas ferramentas fi
 - Validação sintática pela **AST nativa do DuckDB**, permitindo apenas `SELECT` / `WITH` e bloqueando comandos de escrita, DDL, múltiplos comandos e funções de leitura de arquivos externos.
 - **Lista branca de objetos LGPD-safe:**
   - *Corte & Religação:* apenas `vw_fechamento_enriquecido`, `equipes`, `servicos_valores` e `vw_pendencias_cadastro`.
-  - *FTE & Recadastro:* apenas `vw_visitas_fte_enriquecida`, `agentes_fte` e `vw_agentes_fte_fora_lista`.
+  - *FTE:* apenas `vw_visitas_fte_enriquecida`, `agentes_fte` e `vw_agentes_fte_fora_lista`.
 - Aplicação automática de `LIMIT` e *timeout* de execução, além da exibição da consulta SQL em bloco expansível no chat para auditoria.
 
 ### 2.3 Blindagem de Dados Pessoais (LGPD)
 Os bancos DuckDB permanecem **100% locais**. Dados pessoais de moradores/clientes nunca são enviados à API do Gemini nem incluídos em exportações LGPD-safe:
 - **Corte & Religação (bloqueadas nas views e exportações):** `nome_morador`, `endereco`, `matricula_unidade_comercial`, `hidrometro`, `referencia`, `coordenada_x`, `coordenada_y`, `parecer`, `historico_movimentacao`.
-- **FTE & Recadastro (bloqueadas nas views e exportações):** `morador_cpf_cnpj_sl_rec`, `nome_morador_sl_rec`, `nome_mae_sl_rec`, `nome_pai_sl_rec`, `data_nascimento_sl_rec`, `telefone_celular_sl_rec`, `email_sl_rec`, campos de endereço/número/complemento/CEP, hidrômetros, `ligacao`, coordenadas GPS e observações livres.
+- **FTE (bloqueadas nas views e exportações):** `morador_cpf_cnpj_sl_rec`, `nome_morador_sl_rec`, `nome_mae_sl_rec`, `nome_pai_sl_rec`, `data_nascimento_sl_rec`, `telefone_celular_sl_rec`, `email_sl_rec`, campos de endereço/número/complemento/CEP, hidrômetros, `ligacao`, coordenadas GPS e observações livres.
 - **Git Hygiene:** planilhas (`*.xlsx`, `*.xls`, `*.csv`), bancos (`*.duckdb`), `.env` e `config*.json` são mantidos fora do versionamento.
 
 ---
@@ -117,7 +117,7 @@ Definida na migration [`migrations/002_tempos_e_sla.sql`](migrations/002_tempos_
 
 ---
 
-## 4. Regras de Negócio — Contrato FTE & Recadastro (Se Liga)
+## 4. Regras de Negócio — Contrato FTE
 
 ### 4.1 Hierarquia Operacional e Cadastro de Agentes
 - A estrutura segue a hierarquia **Regional → Equipe → Agente**.
@@ -156,7 +156,7 @@ Operadas por [`geo.py`](geo.py), [`mapa_rota.py`](mapa_rota.py) e [`mapa_rota_ft
 - **Modos de Renderização e Camadas:** Leaflet interativo em **Canvas/Rápido** (para 30k+ pontos), **Clusters** e **Pinos**, com mapas **Escuro**, **Google Ruas** e **Satélite**.
 - **Paleta de Marcadores por Contrato:**
   - *Corte & Religação:* Azul (`Suspensão Concluída`), Verde (`Religação Concluída`), Vermelho (`Não Concluído / Improdutiva`), Âmbar (`Fora do SLA`), Roxo (`Outros Concluídos`).
-  - *FTE & Recadastro:* Verde (`Vendas / Se Liga - Recadastro`), Laranja (`Ausente`), Vermelho (`Recusa`), Roxo (`Fraude`), Azul (`Outros`).
+  - *FTE:* Verde (`Vendas / Se Liga - Recadastro`), Laranja (`Ausente`), Vermelho (`Recusa`), Roxo (`Fraude`), Azul (`Outros`).
 - **Rota Cronológica do Dia (`1 → N`):** ao selecionar 1 equipe/agente e 1 dia, traça a linha cronológica numerada (via `inicio_fim` no Corte ou `DATAHORAFIM` em segundos no FTE) com cálculo geodésico de distância (**fórmula de Haversine**).
 - **Seleção em Laço (*Lasso*):** permite circular áreas à mão livre no mapa (algoritmo *Ray-Casting*) e exportar apenas os pontos selecionados em **CSV** (`;`, UTF-8 BOM) ou **PDF A4 Paisagem** (`297×210mm`) com link clicável do Google Maps — contendo apenas campos operacionais LGPD-safe.
 
@@ -167,7 +167,7 @@ Operadas por [`geo.py`](geo.py), [`mapa_rota.py`](mapa_rota.py) e [`mapa_rota_ft
 Implementadas em [`auditoria.py`](auditoria.py) (Corte) e [`auditoria_fte.py`](auditoria_fte.py) (FTE) via SQL local no DuckDB:
 
 ### 6.1 Os 5 Detectores Automáticos de Anomalias
-| Detector | Severidade | Regra em Corte & Religação | Regra em FTE & Recadastro |
+| Detector | Severidade | Regra em Corte & Religação | Regra em FTE |
 | :--- | :--- | :--- | :--- |
 | **📡 Sem GPS** | Média | Registros sem coordenada válida em Sergipe em ciclos com cobertura de GPS. | Visitas sem coordenada válida em Sergipe em datas com cobertura ≥ limiar. |
 | **📍 Coordenada Repetida** | Alta | `3+` baixas do mesmo operador na mesma coordenada exata no mesmo dia. | `3+` apontamentos do mesmo agente na mesma coordenada exata no mesmo dia. |
@@ -175,7 +175,7 @@ Implementadas em [`auditoria.py`](auditoria.py) (Corte) e [`auditoria_fte.py`](a
 | **🚀 Deslocamento Suspeito** | Alta | Distância Haversine incompatível com o intervalo entre duas OS consecutivas no mesmo dia. | Distância Haversine incompatível com o intervalo em segundos (`DATAHORAFIM`) entre duas visitas consecutivas. |
 | **🔁 Sequência de Improdutivas** | Média/Alta | `5+` registros `Não Concluído` consecutivos do mesmo operador. | `5+` visitas consecutivas de `AUSENTE` ou `RECUSA` pelo mesmo agente. |
 
-*Nota:* no contrato FTE & Recadastro, o sistema informa explicitamente que checagens dependentes de `duração individual` e `SLA` não se aplicam por não existirem na base.
+*Nota:* no contrato FTE, o sistema informa explicitamente que checagens dependentes de `duração individual` e `SLA` não se aplicam por não existirem na base.
 
 ### 6.2 Monitoramento Híbrido e Semáforo de Atenção
 - **Modo Tempo Real** (extração parcial do dia ou acompanhamento via `DATAHORAFIM` com relógio de referência configurável):

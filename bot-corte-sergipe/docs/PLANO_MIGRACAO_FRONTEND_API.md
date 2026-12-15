@@ -1,7 +1,7 @@
 # Plano de Melhoria Futura — Migração Completa para API REST (FastAPI) + Front-end Web Fiel ao Streamlit
 
 > **Status:** Proposta arquitetural documentada para execução futura (não altera a operação atual em Streamlit).  
-> **Escopo:** Cobrir **100% das 5 visões e fluxos** atuais de `app.py` para ambos os contratos (**⚡ Corte & Religação** e **📋 FTE & Recadastro**) em uma interface Web moderna visualmente idêntica ao Streamlit, servida sobre uma API REST completa em FastAPI.
+> **Escopo:** Cobrir **100% das 5 visões e fluxos** atuais de `app.py` para ambos os contratos (**⚡ Corte & Religação** e **📋 FTE**) em uma interface Web moderna visualmente idêntica ao Streamlit, servida sobre uma API REST completa em FastAPI.
 
 ---
 
@@ -78,7 +78,7 @@ A migração será feita em **4 etapas incrementais**, mantendo o **Streamlit 10
 - [ ] Endpoints de chat retornam `vega_spec` válido (compatível com Vega-Lite v5) para gráficos únicos e painéis triplos de metas em ambos os contratos.
 - [ ] Cargas de planilhas via `multipart/form-data` executam com lock de escrita no DuckDB sem erro de concorrência em requisições simultâneas de leitura.
 - [ ] Nenhum endpoint retorna colunas restritas pela LGPD (`nome_morador`, `endereco`, `morador_cpf_cnpj_sl_rec`, etc.) em respostas JSON, CSV ou PDF.
-- [ ] Bateria de testes automatizados (`pytest`) cobrindo todos os novos endpoints para Corte & Religação e FTE & Recadastro passa 100%, mantendo todos os testes existentes verdes.
+- [ ] Bateria de testes automatizados (`pytest`) cobrindo todos os novos endpoints para Corte & Religação e FTE passa 100%, mantendo todos os testes existentes verdes.
 
 ---
 
@@ -93,7 +93,7 @@ A migração será feita em **4 etapas incrementais**, mantendo o **Streamlit 10
    - `KpiButtonCard` (botão estilizado exatamente como os cartões clicáveis da Fase 4/9 com faixa lateral colorida de `5px`, título, valor grande e subtítulo).
    - `ProgressCell` (barra visual verde/âmbar/vermelho + percentual exato).
    - `DataTable` baseada em **TanStack Table** (ordenação por coluna, busca, paginação e modo edição inline para preços/veículos/agentes).
-4. Implementar a **Tela Inicial de Seleção de Contrato** (`⚡ Corte & Religação` e `📋 FTE & Recadastro`) com cartões, descrição, badge de status vivo da base e botão primário `Acessar ...`.
+4. Implementar a **Tela Inicial de Seleção de Contrato** (`⚡ Corte & Religação` e `📋 FTE`) com cartões, descrição, badge de status vivo da base e botão primário `Acessar ...`.
 5. Implementar a **Sidebar Retrátil** fixa à esquerda com:
    - Título/ícone do contrato ativo, seletor rápido de contrato, botão `🏠 Trocar contrato (Início)` (limpando filtros e estado de chat ao trocar).
    - Navegação por rádio visual entre as 5 visões (`💬 Chatbot Analítico`, `📊 Produção & Metas`, `🗺️ Mapa & Rota do Dia`, `🛡️ Auditoria & Monitoramento`, `⚙️ Painel & Configurações`).
@@ -162,7 +162,7 @@ A migração será feita em **4 etapas incrementais**, mantendo o **Streamlit 10
 - **Escopo:**
   - Métricas executivas no topo da tela (5 cards para Corte / 5 cards para FTE).
   - Abas completas para **Corte & Religação**: `🗄️ Base & Importação` (upload novo ciclo, atualizar equipes TOA, recarregar base completa com barra de progresso via job, tabela de ciclos, pendências e status), `⬇️ Exportação` (CSV/XLSX com opção de anonimização LGPD), `🎯 Metas & Regras`, `💰 Preços & Veículos` (editores tabulares interativos com filtro e salvamento em lote), `🔄 Sincronização & API` e `🤖 Inteligência Artificial` (quando `MODO_DEV=true`).
-  - Abas completas para **FTE & Recadastro**: `🗄️ Base & Importação` (Multi-CSV/Excel acumular ou substituir, remover duplicados, limpar visitas, listar/remover arquivos, 5 classificações e fora da lista), `👥 Agentes & Equipes` (CRUD completo, aliases, restaurar padrão, importar/exportar JSON), `🎯 Metas & Regras`, `⬇️ Exportação` (CSV/XLSX LGPD-safe), `🔄 Sincronização & API` e `🤖 Inteligência Artificial` (quando `MODO_DEV=true`).
+  - Abas completas para **FTE**: `🗄️ Base & Importação` (Multi-CSV/Excel acumular ou substituir, remover duplicados, limpar visitas, listar/remover arquivos, 5 classificações e fora da lista), `👥 Agentes & Equipes` (CRUD completo, aliases, restaurar padrão, importar/exportar JSON), `🎯 Metas & Regras`, `⬇️ Exportação` (CSV/XLSX LGPD-safe), `🔄 Sincronização & API` e `🤖 Inteligência Artificial` (quando `MODO_DEV=true`).
 - **Critérios de Aceite (3.5):**
   - [ ] Upload de planilhas grandes atualiza o progresso via `job_id`, invalida o cache do React Query ao concluir e reflete imediatamente nas demais abas.
   - [ ] Edições na tabela de preços, veículos ou agentes/aliases persistem no DuckDB e refletem na mesma hora em Produção, Mapa e Chat.
