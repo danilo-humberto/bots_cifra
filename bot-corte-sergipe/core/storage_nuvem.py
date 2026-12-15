@@ -263,8 +263,10 @@ def _arquivos_padrao_projeto() -> list[Path]:
     return [
         raiz / "producao_corte.duckdb",
         raiz / "producao_fte_recadastro.duckdb",
+        raiz / "producao_cadastro.duckdb",
         raiz / "config.json",
         raiz / "config_fte.json",
+        raiz / "config_cadastro.json",
     ]
 
 

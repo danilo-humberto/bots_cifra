@@ -30,6 +30,10 @@ CONFIG_PADRAO_PATH: Path = RAIZ_PROJETO / "config.json"
 META_AGENTE_FTE_PADRAO: int = 50
 CONFIG_FTE_PADRAO_PATH: Path = RAIZ_PROJETO / "config_fte.json"
 
+META_MOTO_CADASTRO_PADRAO: int = 10000
+META_CARRO_CADASTRO_PADRAO: int = 24000
+CONFIG_CADASTRO_PADRAO_PATH: Path = RAIZ_PROJETO / "config_cadastro.json"
+
 
 def config_padrao() -> dict[str, Any]:
     """Retorna uma cópia limpa das configurações padrão do sistema."""
@@ -175,5 +179,90 @@ def salvar_config_fte(config: dict[str, Any], caminho: Path | str | None = None)
     """Sanitiza e salva a configuração FTE de forma atômica em config_fte.json."""
     destino = Path(caminho) if caminho is not None else CONFIG_FTE_PADRAO_PATH
     config_limpa = sanitizar_config_fte(deepcopy(config))
+    _escrever_json_atomico(destino, config_limpa)
+    return config_limpa
+
+
+def _normalizar_meta_financeira(valor: Any, fallback: int | float) -> int | float:
+    """Valida e converte uma meta financeira (R$) para número não-negativo."""
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return fallback
+    if numero < 0:
+        return fallback
+    arredondado = round(numero, 2)
+    return int(arredondado) if arredondado.is_integer() else arredondado
+
+
+def config_cadastro_padrao() -> dict[str, Any]:
+    """Retorna uma cópia limpa das configurações padrão do contrato Cadastro & Vistoria."""
+    return {
+        "metas": {
+            "Moto": META_MOTO_CADASTRO_PADRAO,
+            "Carro": META_CARRO_CADASTRO_PADRAO,
+        },
+        "veiculo_padrao": VEICULO_PADRAO,
+        "mapa_veiculos": {},
+        "modo_contagem_os": MODO_CONTAGEM_PADRAO,
+        "tipo_meta": "faturamento",
+    }
+
+
+def sanitizar_config_cadastro(dados: dict[str, Any] | None) -> dict[str, Any]:
+    """Garante integridade estrutural da configuração do Cadastro aplicando fallbacks seguros."""
+    base = config_cadastro_padrao()
+    if not isinstance(dados, dict):
+        return base
+
+    metas_raw = dados.get("metas", {})
+    if isinstance(metas_raw, dict):
+        base["metas"]["Moto"] = _normalizar_meta_financeira(
+            metas_raw.get("Moto"),
+            META_MOTO_CADASTRO_PADRAO,
+        )
+        base["metas"]["Carro"] = _normalizar_meta_financeira(
+            metas_raw.get("Carro"),
+            META_CARRO_CADASTRO_PADRAO,
+        )
+
+    base["veiculo_padrao"] = _normalizar_veiculo(dados.get("veiculo_padrao"), VEICULO_PADRAO)
+
+    mapa_raw = dados.get("mapa_veiculos", {})
+    mapa_limpo: dict[str, str] = {}
+    if isinstance(mapa_raw, dict):
+        for equipe, veiculo in mapa_raw.items():
+            if not isinstance(equipe, str):
+                continue
+            nome_equipe = equipe.strip()
+            if not nome_equipe:
+                continue
+            mapa_limpo[nome_equipe] = _normalizar_veiculo(veiculo, base["veiculo_padrao"])
+    base["mapa_veiculos"] = mapa_limpo
+
+    modo = dados.get("modo_contagem_os")
+    if isinstance(modo, str) and modo in MODOS_CONTAGEM_VALIDOS:
+        base["modo_contagem_os"] = modo
+
+    base["tipo_meta"] = "faturamento"
+    return base
+
+
+def carregar_config_cadastro(caminho: Path | str | None = None) -> dict[str, Any]:
+    """Lê config_cadastro.json do disco com fallback seguro caso não exista ou esteja corrompido."""
+    destino = Path(caminho) if caminho is not None else CONFIG_CADASTRO_PADRAO_PATH
+    conteudo = _ler_json_com_fallback(destino)
+    if conteudo is None:
+        return config_cadastro_padrao()
+    return sanitizar_config_cadastro(conteudo)
+
+
+def salvar_config_cadastro(
+    config: dict[str, Any],
+    caminho: Path | str | None = None,
+) -> dict[str, Any]:
+    """Sanitiza e salva a configuração do Cadastro de forma atômica em config_cadastro.json."""
+    destino = Path(caminho) if caminho is not None else CONFIG_CADASTRO_PADRAO_PATH
+    config_limpa = sanitizar_config_cadastro(deepcopy(config))
     _escrever_json_atomico(destino, config_limpa)
     return config_limpa

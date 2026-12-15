@@ -16,7 +16,8 @@ from core.config import RAIZ_PROJETO
 
 CONTRATO_CORTE: str = "corte_religacao"
 CONTRATO_FTE: str = "fte_recadastro"
-CONTRATOS_VALIDOS: tuple[str, ...] = (CONTRATO_CORTE, CONTRATO_FTE)
+CONTRATO_CADASTRO: str = "cadastro_vistoria"
+CONTRATOS_VALIDOS: tuple[str, ...] = (CONTRATO_CORTE, CONTRATO_FTE, CONTRATO_CADASTRO)
 
 CAMPOS_CAPACIDADE: tuple[str, ...] = (
     "tem_faturamento",
@@ -192,6 +193,47 @@ PERFIS_CONTRATOS: dict[str, PerfilContrato] = {
             "Hierarquia Regional → Equipe → Agente (108 agentes padrão)",
             "Meta editável por agente (padrão 50) e tipo de apontamento detalhado",
             "Coordenadas GPS e carimbo exato DATAHORAFIM",
+        ),
+    ),
+    CONTRATO_CADASTRO: PerfilContrato(
+        id=CONTRATO_CADASTRO,
+        nome="Cadastro & Vistoria",
+        nome_curto="Cadastro",
+        icone="🗂️",
+        cor_destaque="#8B5CF6",
+        descricao=(
+            "Acompanhamento de produção do contrato de Cadastro e Vistoria de Consumo "
+            "(viabilidade, serviços comerciais, vistoria e verificação) com metas financeiras (R$) "
+            "por Moto/Carro, visitas improdutivas, SLA, mapa e auditoria."
+        ),
+        subtitulo_sidebar="",
+        caminho_banco=RAIZ_PROJETO / "producao_cadastro.duckdb",
+        caminho_config=RAIZ_PROJETO / "config_cadastro.json",
+        migracoes_dir=RAIZ_PROJETO / "migrations",
+        capacidades=CapacidadesBase(
+            tem_faturamento=True,
+            tem_sla=True,
+            tem_duracao=True,
+            tem_veiculo=True,
+            tem_ciclo_explicito=True,
+            tem_gps=True,
+            tem_conversao_vendas=False,
+        ),
+        mensagens_ausentes={
+            "tem_conversao_vendas": (
+                "A base do contrato **Cadastro & Vistoria** não possui indicador de "
+                "**Conversão de Vendas (Se Liga - Recadastro)**. Para medir eficiência "
+                "operacional neste contrato, utilize **Faturamento (R$) vs. Meta**, "
+                "**Taxa de Execução (%)**, **OS Concluídas vs. Visitas Improdutivas** e **SLA (%)**."
+            ),
+        },
+        metricas_disponiveis=(
+            "Faturamento (R$) com metas financeiras por veículo (Moto: R$ 10.000 / Carro: R$ 24.000)",
+            "Serviços Concluídos + Visitas Improdutivas remuneradas (R$ 11,82)",
+            "Viabilidade, Serviços Comerciais, Vistoria e Verificação",
+            "SLA (%), Duração e Tempo de Deslocamento",
+            "Ciclos operacionais (DD/MM/AAAA) e Ritmo Diário financeiro",
+            "Mapa GPS, Rota do Dia e Auditoria de Campo",
         ),
     ),
 }

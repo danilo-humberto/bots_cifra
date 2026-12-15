@@ -34,7 +34,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator, Sequence
 
 import duckdb
 import pandas as pd
@@ -65,6 +65,8 @@ from core.dados import (
 )
 from core.geo import (
     ORDEM_CATEGORIAS,
+    ORDEM_CATEGORIAS_CADASTRO,
+    classificar_marcador_cadastro,
     classificar_marcador_operacao,
     construir_rota_cronologica_dia,
     gerar_link_google_maps,
@@ -685,11 +687,24 @@ def ler_equipes_codigos_toa(
 
 
 def detectar_abas_ciclo(nomes_abas: list[str]) -> list[str]:
-    """Seleciona abas numéricas de ciclo (ex.: '07', '8', '9', '10', '11') em ordem numérica."""
+    """Seleciona abas numéricas de ciclo (ex.: '07', '8') ou aba padrão de dados (ex.: 'Base')."""
     numericas = [s for s in nomes_abas if re.fullmatch(r"\d{1,2}", str(s).strip())]
     if numericas:
         return sorted(numericas, key=lambda s: int(str(s).strip()))
-    # Se o arquivo tiver apenas 1 aba (ex.: carga incremental de um ciclo isolado), usa ela
+    nomes_base_prioritarios = {
+        "base",
+        "base dados",
+        "base_dados",
+        "dados",
+        "fechamento",
+        "base fechamento",
+        "base_fechamento",
+        "producao",
+    }
+    for aba in nomes_abas:
+        if normalizar_chave_texto(aba).replace("_", " ") in nomes_base_prioritarios:
+            return [aba]
+    # Se o arquivo tiver apenas 1 aba (ou layout simples sem tabela dinâmica), usa a primeira
     return [nomes_abas[0]] if nomes_abas else []
 
 
@@ -938,18 +953,48 @@ def extrair_servicos_valores_do_fechamento(df_fechamento: pd.DataFrame) -> pd.Da
 # -----------------------------------------------------------------------------
 # Persistência Atômica (Reconstrução Completa e Cargas Incrementais)
 # -----------------------------------------------------------------------------
-def _inserir_fechamento(con: duckdb.DuckDBPyConnection, df_fech: pd.DataFrame) -> None:
+def _inserir_fechamento(
+    con: duckdb.DuckDBPyConnection,
+    df_fech: pd.DataFrame,
+    *,
+    valor_improdutiva_fallback: float | None = None,
+    motivos_improdutiva_zerados: Sequence[str] | None = None,
+) -> None:
     if df_fech.empty:
         return
     cols_seguras = [_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS]
     cols_sql = ", ".join(cols_seguras)
+    motivos_zerados_norm = [
+        normalizar_chave_texto(m) for m in (motivos_improdutiva_zerados or []) if normalizar_chave_texto(m)
+    ]
+    if valor_improdutiva_fallback is not None:
+        expr_improd_base = (
+            f"CAST(COALESCE(sv.valor_nao_concluido, {float(valor_improdutiva_fallback):.4f}) "
+            "AS DECIMAL(12, 4))"
+        )
+    else:
+        expr_improd_base = "CAST(COALESCE(sv.valor_nao_concluido, 0.00) AS DECIMAL(12, 4))"
+
+    params_sql: list[Any] = []
+    if motivos_zerados_norm:
+        placeholders = ", ".join(["?"] * len(motivos_zerados_norm))
+        expr_nao_concluido = (
+            f"WHEN t._status_norm = 'nao concluido' AND "
+            f"LOWER(strip_accents(TRIM(COALESCE(t.motivo_nao_execucao_padronizado, t.motivo_nao_execucao, '')))) "
+            f"IN ({placeholders}) THEN CAST(0.00 AS DECIMAL(12, 4)) "
+            f"WHEN t._status_norm = 'nao concluido' THEN {expr_improd_base}"
+        )
+        params_sql.extend(motivos_zerados_norm)
+    else:
+        expr_nao_concluido = f"WHEN t._status_norm = 'nao concluido' THEN {expr_improd_base}"
+
     select_exprs = [
         (
-            """COALESCE(
+            f"""COALESCE(
                 CAST(t.valor_item AS DECIMAL(12, 4)),
                 CASE
                     WHEN t._status_norm = 'concluido'     THEN CAST(sv.valor_concluido AS DECIMAL(12, 4))
-                    WHEN t._status_norm = 'nao concluido' THEN CAST(COALESCE(sv.valor_nao_concluido, 0.00) AS DECIMAL(12, 4))
+                    {expr_nao_concluido}
                     ELSE CAST(0.00 AS DECIMAL(12, 4))
                 END
             ) AS valor_item"""
@@ -969,7 +1014,8 @@ def _inserir_fechamento(con: duckdb.DuckDBPyConnection, df_fech: pd.DataFrame) -
             FROM _tmp_fechamento AS t
             LEFT JOIN {TABELA_SERVICOS} AS sv
                 ON t._descricao_servico_norm = sv.descricao_servico_norm
-            """
+            """,
+            params_sql,
         )
     finally:
         con.unregister("_tmp_fechamento")
@@ -1168,6 +1214,11 @@ def reconstruir_banco_completo(
     nome_arquivo_fechamento: str | None = None,
     nome_arquivo_equipes: str | None = None,
     usar_cadastros_padrao_fallback: bool = False,
+    valor_improdutiva_fallback: float | None = None,
+    motivos_improdutiva_zerados: Sequence[str] | None = None,
+    df_equipes_padrao_custom: pd.DataFrame | None = None,
+    df_servicos_padrao_custom: pd.DataFrame | None = None,
+    garantir_valor_nao_concluido_padrao: float | None = None,
 ) -> dict[str, Any]:
     """Derruba/recria o banco DuckDB do zero usando `001_schema_inicial.sql` com as 3 tabelas."""
     inicio_total = time.perf_counter()
@@ -1188,6 +1239,12 @@ def reconstruir_banco_completo(
     # 2. Extrai `servicos_valores` sem duplicidades direto do fechamento
     t1 = time.perf_counter()
     df_servicos = extrair_servicos_valores_do_fechamento(df_fechamento)
+    if garantir_valor_nao_concluido_padrao is not None and not df_servicos.empty:
+        df_servicos["valor_nao_concluido"] = df_servicos["valor_nao_concluido"].apply(
+            lambda v: float(garantir_valor_nao_concluido_padrao)
+            if v is None or pd.isna(v)
+            else v
+        )
     dur_sv = time.perf_counter() - t1
 
     # 3. Lê `equipes` da aba 'Códigos TOA' (se fornecida)
@@ -1203,6 +1260,14 @@ def reconstruir_banco_completo(
         )
         df_equipes, stats_equipes = ler_equipes_codigos_toa(fonte_equipes, aba=aba_equipes)
         dur_eq = time.perf_counter() - t2
+    elif df_equipes_padrao_custom is not None and not df_equipes_padrao_custom.empty:
+        df_equipes = df_equipes_padrao_custom.copy()
+        origem_eq_nome = "cadastros_contrato_padrao.py"
+        stats_equipes = {
+            "total_equipes_validas": len(df_equipes),
+            "ignoradas_sem_codigo": 0,
+            "duplicadas_substituidas": 0,
+        }
     elif usar_cadastros_padrao_fallback and EQUIPES_CORTE_PADRAO:
         df_equipes = pd.DataFrame(EQUIPES_CORTE_PADRAO)
         origem_eq_nome = "cadastros_corte_padrao.py"
@@ -1227,12 +1292,20 @@ def reconstruir_banco_completo(
         try:
             _aplicar_migrations_pendentes(con)
             _inserir_equipes(con, df_equipes)
-            if usar_cadastros_padrao_fallback and SERVICOS_VALORES_CORTE_PADRAO:
+            if df_servicos_padrao_custom is not None and not df_servicos_padrao_custom.empty:
+                _inserir_servicos(con, df_servicos_padrao_custom)
+                _inserir_servicos(con, df_servicos, atualizar_existentes=True)
+            elif usar_cadastros_padrao_fallback and SERVICOS_VALORES_CORTE_PADRAO:
                 _inserir_servicos(con, pd.DataFrame(SERVICOS_VALORES_CORTE_PADRAO))
                 _inserir_servicos(con, df_servicos, atualizar_existentes=True)
             else:
                 _inserir_servicos(con, df_servicos)
-            _inserir_fechamento(con, df_fechamento)
+            _inserir_fechamento(
+                con,
+                df_fechamento,
+                valor_improdutiva_fallback=valor_improdutiva_fallback,
+                motivos_improdutiva_zerados=motivos_improdutiva_zerados,
+            )
 
             _registrar_carga(
                 con,
@@ -1300,6 +1373,9 @@ def adicionar_ou_atualizar_ciclo_fechamento(
     caminho_banco: Path | str = BANCO_PADRAO_PATH,
     abas: list[str] | None = None,
     nome_arquivo: str | None = None,
+    valor_improdutiva_fallback: float | None = None,
+    motivos_improdutiva_zerados: Sequence[str] | None = None,
+    garantir_valor_nao_concluido_padrao: float | None = None,
 ) -> dict[str, Any]:
     """Adiciona (ou substitui) um ou mais ciclos no banco DuckDB preservando o restante do histórico.
 
@@ -1324,6 +1400,12 @@ def adicionar_ou_atualizar_ciclo_fechamento(
     ciclos_novos = ordenar_ciclos(df_novo["ciclo"].dropna().unique().tolist())
     chaves_ciclos = [normalizar_chave_texto(c) for c in ciclos_novos]
     df_sv_novos = extrair_servicos_valores_do_fechamento(df_novo)
+    if garantir_valor_nao_concluido_padrao is not None and not df_sv_novos.empty:
+        df_sv_novos["valor_nao_concluido"] = df_sv_novos["valor_nao_concluido"].apply(
+            lambda v: float(garantir_valor_nao_concluido_padrao)
+            if v is None or pd.isna(v)
+            else v
+        )
 
     with _usar_conexao(caminho_banco, read_only=False) as con:
         con.execute("BEGIN TRANSACTION")
@@ -1331,7 +1413,12 @@ def adicionar_ou_atualizar_ciclo_fechamento(
             for ch in chaves_ciclos:
                 con.execute(f"DELETE FROM {TABELA_FECHAMENTO} WHERE _ciclo_norm = ?", [ch])
             _inserir_servicos(con, df_sv_novos, atualizar_existentes=True)
-            _inserir_fechamento(con, df_novo)
+            _inserir_fechamento(
+                con,
+                df_novo,
+                valor_improdutiva_fallback=valor_improdutiva_fallback,
+                motivos_improdutiva_zerados=motivos_improdutiva_zerados,
+            )
             _registrar_carga(
                 con,
                 tabela_destino=TABELA_FECHAMENTO,
@@ -1965,15 +2052,29 @@ def contar_os_ciclo_banco(
     return retorno
 
 
+def _normalizar_tipo_meta(tipo_meta: str | None) -> str:
+    return "faturamento" if str(tipo_meta or "").strip().lower() == "faturamento" else "os"
+
+
+def _normalizar_valor_meta_banco(valor: Any, tipo_meta_norm: str) -> int | float:
+    if tipo_meta_norm == "faturamento":
+        return round(float(valor), 2)
+    return int(round(float(valor)))
+
+
 def avaliar_metas_banco(
     fonte: Path | str | duckdb.DuckDBPyConnection,
     ciclo: str,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
     mapa_veiculos: dict[str, str] | None = None,
     veiculo_padrao: str = VEICULO_PADRAO,
     deduplicar_os: bool = True,
+    tipo_meta: str = "os",
 ) -> dict[str, Any]:
     """Avalia metas por equipe usando automaticamente o nome e o tipo de veículo da tabela `equipes`."""
+    tipo_meta_norm = _normalizar_tipo_meta(tipo_meta)
+    eh_fat = tipo_meta_norm == "faturamento"
+
     with _usar_conexao(fonte, read_only=True) as con:
         nome_ciclo, chave_ciclo, resolucao = _resolver_ciclo_sql(con, ciclo)
         if nome_ciclo is None:
@@ -2012,12 +2113,18 @@ def avaliar_metas_banco(
             [STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, STATUS_CONCLUIDO_CHAVE, chave_ciclo],
         ).fetchall()
 
-    metas = {
+    metas: dict[str, int | float] = {
         "Moto": META_MOTO_PADRAO,
         "Carro": META_CARRO_PADRAO,
     }
     if metas_config:
-        metas.update({k: int(v) for k, v in metas_config.items() if k in metas})
+        metas.update(
+            {
+                k: _normalizar_valor_meta_banco(v, tipo_meta_norm)
+                for k, v in metas_config.items()
+                if k in metas and v is not None
+            }
+        )
 
     mapa_normalizado: dict[str, str] = {}
     if mapa_veiculos:
@@ -2063,16 +2170,19 @@ def avaliar_metas_banco(
             usou_padrao = True
             equipes_usando_padrao += 1
 
-        meta = int(metas.get(tipo_veiculo, metas["Moto"]))
+        meta = _normalizar_valor_meta_banco(metas.get(tipo_veiculo, metas["Moto"]), tipo_meta_norm)
         os_realizadas = os_unicas if deduplicar_os else linhas_conc
+        realizado_meta = valor_total if eh_fat else os_realizadas
 
-        bateu = os_realizadas >= meta
-        percentual = round((os_realizadas / meta) * 100, 2) if meta > 0 else 100.0
-        saldo_faltante = max(meta - os_realizadas, 0)
-        excedente = max(os_realizadas - meta, 0)
+        bateu = realizado_meta >= meta if meta > 0 else True
+        percentual = round((realizado_meta / meta) * 100, 2) if meta > 0 else 100.0
+        saldo_faltante = round(max(meta - realizado_meta, 0.0), 2) if eh_fat else int(max(meta - os_realizadas, 0))
+        excedente = round(max(realizado_meta - meta, 0.0), 2) if eh_fat else int(max(os_realizadas - meta, 0))
         media_diaria_os = round(os_realizadas / dias_trabalhados, 2) if dias_trabalhados > 0 else 0.0
+        media_diaria_faturamento = round(valor_total / dias_trabalhados, 2) if dias_trabalhados > 0 else 0.0
+        media_referencia = media_diaria_faturamento if eh_fat else media_diaria_os
         projecao_ciclo_cheio = (
-            round(media_diaria_os * dias_operacao_ciclo, 1)
+            round(media_referencia * dias_operacao_ciclo, 2 if eh_fat else 1)
             if dias_trabalhados > 0 and dias_operacao_ciclo > 0
             else 0.0
         )
@@ -2090,6 +2200,7 @@ def avaliar_metas_banco(
             "os_realizadas": os_realizadas,
             "os_realizadas_unicas": os_unicas,
             "linhas_concluidas": linhas_conc,
+            "realizado_meta": realizado_meta,
             "meta": meta,
             "percentual_atingido": percentual,
             "bateu_meta": bateu,
@@ -2099,6 +2210,7 @@ def avaliar_metas_banco(
             "dias_trabalhados": dias_trabalhados,
             "dias_com_concluidas": dias_com_concluidas,
             "media_diaria_os": media_diaria_os,
+            "media_diaria_faturamento": media_diaria_faturamento,
             "primeiro_dia_ativo": primeiro_dia_ativo,
             "ultimo_dia_ativo": ultimo_dia_ativo,
             "projecao_ciclo_cheio": projecao_ciclo_cheio,
@@ -2112,8 +2224,9 @@ def avaliar_metas_banco(
             if ciclo_parcial:
                 equipes_ciclo_parcial_abaixo_meta += 1
 
-    bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
-    nao_bateram.sort(key=lambda x: (-x["percentual_atingido"], -x["os_realizadas"], x["equipe"]))
+    chave_desempate = "valor_total" if eh_fat else "os_realizadas"
+    bateram.sort(key=lambda x: (-x["percentual_atingido"], -x[chave_desempate], x["equipe"]))
+    nao_bateram.sort(key=lambda x: (-x["percentual_atingido"], -x[chave_desempate], x["equipe"]))
 
     media_dias_trabalhados = (
         round(soma_dias_trabalhados / len(linhas_equipes), 1) if linhas_equipes else 0.0
@@ -2122,6 +2235,8 @@ def avaliar_metas_banco(
     retorno: dict[str, Any] = {
         "encontrado": True,
         "ciclo": nome_ciclo,
+        "tipo_meta": tipo_meta_norm,
+        "unidade_meta": "R$" if eh_fat else "OS",
         "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
         "metas_aplicadas": metas,
         "veiculo_padrao": veiculo_padrao,
@@ -2666,26 +2781,35 @@ def consultar_ritmo_diario_equipes_banco(
     ciclo: str | None = None,
     equipe: str | None = None,
     *,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
     mapa_veiculos: dict[str, str] | None = None,
     veiculo_padrao: str = VEICULO_PADRAO,
     deduplicar_os: bool = True,
     top_n: int = 30,
     ordenar_por: str = "media_diaria_os",
+    tipo_meta: str = "os",
 ) -> dict[str, Any]:
-    """Calcula dias trabalhados, média diária de OS, projeção de ciclo cheio e tempos/SLA por equipe.
+    """Calcula dias trabalhados, média diária de OS/R$, projeção de ciclo cheio e tempos/SLA por equipe.
 
     Permite diferenciar baixa performance real de férias, afastamentos ou admissões recentes.
     - Se `equipe` for informada e `ciclo` for omitido: traz o histórico daquela equipe em cada ciclo.
     - Se `ciclo` for informado: compara todas as equipes (ou a equipe filtrada) dentro daquele ciclo.
     """
+    tipo_meta_norm = _normalizar_tipo_meta(tipo_meta)
+    eh_fat = tipo_meta_norm == "faturamento"
     limite = max(1, min(int(top_n), 150))
-    metas = {
+    metas: dict[str, int | float] = {
         "Moto": META_MOTO_PADRAO,
         "Carro": META_CARRO_PADRAO,
     }
     if metas_config:
-        metas.update({k: int(v) for k, v in metas_config.items() if k in metas})
+        metas.update(
+            {
+                k: _normalizar_valor_meta_banco(v, tipo_meta_norm)
+                for k, v in metas_config.items()
+                if k in metas and v is not None
+            }
+        )
 
     mapa_normalizado: dict[str, str] = {}
     if mapa_veiculos:
@@ -2812,14 +2936,21 @@ def consultar_ritmo_diario_equipes_banco(
         else:
             tipo_veiculo = veiculo_padrao
 
-        meta = int(metas.get(tipo_veiculo, metas["Moto"]))
+        meta = _normalizar_valor_meta_banco(metas.get(tipo_veiculo, metas["Moto"]), tipo_meta_norm)
         os_realizadas = os_unicas if deduplicar_os else linhas_conc
         dias_op = dias_por_ciclo.get(ciclo_row, 0)
         media_diaria = round(os_realizadas / dias_trab, 2) if dias_trab > 0 else 0.0
+        media_diaria_fat = round(valor_total / dias_trab, 2) if dias_trab > 0 else 0.0
         participacao_dias_pct = round((dias_trab / dias_op) * 100, 1) if dias_op > 0 else 0.0
-        projecao_cheio = round(media_diaria * dias_op, 1) if dias_trab > 0 and dias_op > 0 else 0.0
+        media_ref = media_diaria_fat if eh_fat else media_diaria
+        realizado_ref = valor_total if eh_fat else os_realizadas
+        projecao_cheio = (
+            round(media_ref * dias_op, 2 if eh_fat else 1)
+            if dias_trab > 0 and dias_op > 0
+            else 0.0
+        )
         ciclo_parcial = bool(dias_op >= 4 and dias_trab < round(dias_op * 0.75))
-        bateu_meta = os_realizadas >= meta
+        bateu_meta = realizado_ref >= meta if meta > 0 else True
         ritmo_compativel = bool(projecao_cheio >= meta) if meta > 0 else True
 
         if bateu_meta:
@@ -2845,6 +2976,7 @@ def consultar_ritmo_diario_equipes_banco(
                 "dias_operacao_ciclo": dias_op,
                 "participacao_dias_pct": participacao_dias_pct,
                 "media_diaria_os": media_diaria,
+                "media_diaria_faturamento": media_diaria_fat,
                 "projecao_ciclo_cheio": projecao_cheio,
                 "bateu_meta": bateu_meta,
                 "ciclo_parcial": ciclo_parcial,
@@ -2868,6 +3000,8 @@ def consultar_ritmo_diario_equipes_banco(
         itens.sort(key=lambda x: (-x["dias_trabalhados"], -x["media_diaria_os"], x["equipe"]))
     elif chave_ord == "os_realizadas":
         itens.sort(key=lambda x: (-x["os_realizadas"], -x["media_diaria_os"], x["equipe"]))
+    elif eh_fat:
+        itens.sort(key=lambda x: (-x["media_diaria_faturamento"], -x["valor_total"], x["equipe"]))
     else:
         itens.sort(key=lambda x: (-x["media_diaria_os"], -x["os_realizadas"], x["equipe"]))
 
@@ -2878,6 +3012,9 @@ def consultar_ritmo_diario_equipes_banco(
     media_geral_diaria = (
         round(sum(i["media_diaria_os"] for i in itens) / len(itens), 2) if itens else 0.0
     )
+    media_geral_diaria_fat = (
+        round(sum(i["media_diaria_faturamento"] for i in itens) / len(itens), 2) if itens else 0.0
+    )
     media_geral_dias = (
         round(sum(i["dias_trabalhados"] for i in itens) / len(itens), 1) if itens else 0.0
     )
@@ -2885,11 +3022,13 @@ def consultar_ritmo_diario_equipes_banco(
     retorno: dict[str, Any] = {
         "encontrado": True,
         "ciclo": rotulo_ciclo,
+        "tipo_meta": tipo_meta_norm,
         "equipe_filtro": equipe.strip() if isinstance(equipe, str) and equipe.strip() else None,
         "criterio_contagem": MODO_CONTAGEM_UNICA if deduplicar_os else MODO_CONTAGEM_LINHAS,
         "total_registros_equipe_ciclo": len(itens),
         "media_dias_trabalhados": media_geral_dias,
         "media_diaria_os_geral": media_geral_diaria,
+        "media_diaria_faturamento_geral": media_geral_diaria_fat,
         "total_ciclo_parcial": total_parciais,
         "nao_bateram_mas_ritmo_ok_ciclo_parcial": parciais_ritmo_ok,
         "itens": itens[:limite],
@@ -4340,10 +4479,11 @@ def consultar_painel_producao_banco(
     equipes: list[str] | None = None,
     cidades: list[str] | None = None,
     tipos_atividade: list[str] | None = None,
-    metas_config: dict[str, int] | None = None,
+    metas_config: dict[str, int | float] | None = None,
     mapa_veiculos: dict[str, str] | None = None,
     modo_contagem_os: str = MODO_CONTAGEM_UNICA,
     ocultar_zerados: bool = False,
+    tipo_meta: str = "os",
 ) -> dict[str, Any]:
     """Consulta agregada LGPD-safe para a visão `Produção & Metas` (Fase 4).
 
@@ -4355,6 +4495,8 @@ def consultar_painel_producao_banco(
     - `detalhes_equipe_unica`: quando exatamente 1 equipe está no resultado, traz top serviços
       concluídos e top motivos de improdutiva para o resumo de equipe única.
     """
+    tipo_meta_norm = _normalizar_tipo_meta(tipo_meta)
+    eh_fat = tipo_meta_norm == "faturamento"
     ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
     ciclo_resolvido: str | None = None
     if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
@@ -4366,6 +4508,7 @@ def consultar_painel_producao_banco(
                 "erro": f"Ciclo '{ciclo}' não encontrado na base.",
                 "ciclo_selecionado": ciclo,
                 "ciclos_disponiveis": ciclos_disp,
+                "tipo_meta": tipo_meta_norm,
                 "kpis": {
                     "total_os": 0,
                     "concluidas": 0,
@@ -4382,9 +4525,9 @@ def consultar_painel_producao_banco(
                 "detalhes_equipe_unica": None,
             }
 
-    metas = {
-        "Moto": int((metas_config or {}).get("Moto", META_MOTO_PADRAO)),
-        "Carro": int((metas_config or {}).get("Carro", META_CARRO_PADRAO)),
+    metas: dict[str, int | float] = {
+        "Moto": _normalizar_valor_meta_banco((metas_config or {}).get("Moto", META_MOTO_PADRAO), tipo_meta_norm),
+        "Carro": _normalizar_valor_meta_banco((metas_config or {}).get("Carro", META_CARRO_PADRAO), tipo_meta_norm),
     }
     mapa_fallback = {
         str(k).strip(): normalizar_veiculo(v, fallback=VEICULO_PADRAO)
@@ -4496,12 +4639,20 @@ def consultar_painel_producao_banco(
             dias_trab = int(r[13] or 0)
             ciclos_at = max(1, int(r[14] or 1))
             media_dia = round(concluidas / dias_trab, 1) if dias_trab > 0 else 0.0
+            media_dia_fat = round(fat / dias_trab, 2) if dias_trab > 0 else 0.0
 
-            meta_base = int(metas.get(veic_efetivo, META_MOTO_PADRAO))
-            meta_aplicada = meta_base if ciclo_resolvido else meta_base * ciclos_at
-            pct_meta = round((concluidas / meta_aplicada) * 100.0, 1) if meta_aplicada > 0 else 0.0
-            saldo_meta = max(0, meta_aplicada - concluidas)
-            bateu = concluidas >= meta_aplicada if meta_aplicada > 0 else True
+            meta_base = metas.get(veic_efetivo, metas["Moto"])
+            meta_aplicada = (
+                _normalizar_valor_meta_banco(meta_base if ciclo_resolvido else meta_base * ciclos_at, tipo_meta_norm)
+            )
+            realizado_meta = fat if eh_fat else concluidas
+            pct_meta = round((realizado_meta / meta_aplicada) * 100.0, 1) if meta_aplicada > 0 else 0.0
+            saldo_meta = (
+                round(max(0.0, float(meta_aplicada) - float(realizado_meta)), 2)
+                if eh_fat
+                else int(max(0, int(meta_aplicada) - concluidas))
+            )
+            bateu = realizado_meta >= meta_aplicada if meta_aplicada > 0 else True
 
             linhas_equipes.append(
                 {
@@ -4522,6 +4673,7 @@ def consultar_painel_producao_banco(
                     "faturamento": fat,
                     "dias_trabalhados": dias_trab,
                     "media_diaria": media_dia,
+                    "media_diaria_faturamento": media_dia_fat,
                     "ciclos_ativos": ciclos_at,
                     "meta": meta_aplicada,
                     "pct_meta": pct_meta,
@@ -4547,8 +4699,9 @@ def consultar_painel_producao_banco(
             sla_av_r = sum(e["sla_avaliados"] for e in eqs_reg)
             sla_pct_r = round((sla_ok_r / sla_av_r) * 100.0, 1) if sla_av_r > 0 else None
             fat_r = round(sum(e["faturamento"] for e in eqs_reg), 2)
-            meta_r = sum(e["meta"] for e in eqs_reg)
-            pct_meta_r = round((conc_r / meta_r) * 100.0, 1) if meta_r > 0 else 0.0
+            meta_r = round(sum(e["meta"] for e in eqs_reg), 2) if eh_fat else sum(e["meta"] for e in eqs_reg)
+            realizado_r = fat_r if eh_fat else conc_r
+            pct_meta_r = round((realizado_r / meta_r) * 100.0, 1) if meta_r > 0 else 0.0
             bateram_r = sum(1 for e in eqs_reg if e["bateu_meta"])
 
             regionais_estruturadas.append(
@@ -4580,8 +4733,9 @@ def consultar_painel_producao_banco(
         sla_av_g = sum(e["sla_avaliados"] for e in linhas_equipes)
         sla_pct_g = round((sla_ok_g / sla_av_g) * 100.0, 1) if sla_av_g > 0 else None
         fat_g = round(sum(e["faturamento"] for e in linhas_equipes), 2)
-        meta_g = sum(e["meta"] for e in linhas_equipes)
-        pct_meta_g = round((conc_g / meta_g) * 100.0, 1) if meta_g > 0 else 0.0
+        meta_g = round(sum(e["meta"] for e in linhas_equipes), 2) if eh_fat else sum(e["meta"] for e in linhas_equipes)
+        realizado_g = fat_g if eh_fat else conc_g
+        pct_meta_g = round((realizado_g / meta_g) * 100.0, 1) if meta_g > 0 else 0.0
 
         # Equipes distintas no resultado (para detectar modo 1 equipe nos relatórios)
         equipes_unicas_nomes = sorted({e["nome_equipe"] for e in linhas_equipes})
@@ -4625,6 +4779,9 @@ def consultar_painel_producao_banco(
 
             eq_itens = [e for e in linhas_equipes if e["nome_equipe"] == eq_alvo]
             prim = eq_itens[0]
+            dias_eq_unico = max(1, max(e["dias_trabalhados"] for e in eq_itens))
+            conc_eq_unico = sum(e["concluidas"] for e in eq_itens)
+            realizado_eq_unico = fat_g if eh_fat else conc_eq_unico
             detalhes_equipe_unica = {
                 "nome_equipe": eq_alvo,
                 "codigo_equipe_norm": prim["codigo_equipe_norm"],
@@ -4633,26 +4790,25 @@ def consultar_painel_producao_banco(
                 "contrato_equipe": prim["contrato_equipe"],
                 "regionais": [e["regional"] for e in eq_itens],
                 "total_os": sum(e["total_os"] for e in eq_itens),
-                "concluidas": sum(e["concluidas"] for e in eq_itens),
+                "concluidas": conc_eq_unico,
                 "improdutivas": sum(e["improdutivas"] for e in eq_itens),
                 "taxa_execucao_pct": taxa_g,
                 "sla_pct": sla_pct_g,
                 "sla_avaliados": sla_av_g,
                 "faturamento": fat_g,
                 "dias_trabalhados": max(e["dias_trabalhados"] for e in eq_itens),
-                "media_diaria": round(
-                    sum(e["concluidas"] for e in eq_itens)
-                    / max(1, max(e["dias_trabalhados"] for e in eq_itens)),
-                    1,
-                ),
+                "media_diaria": round(conc_eq_unico / dias_eq_unico, 1),
+                "media_diaria_faturamento": round(fat_g / dias_eq_unico, 2),
                 "meta": prim["meta"],
-                "pct_meta": round(
-                    (sum(e["concluidas"] for e in eq_itens) / prim["meta"]) * 100.0, 1
-                )
+                "pct_meta": round((realizado_eq_unico / prim["meta"]) * 100.0, 1)
                 if prim["meta"] > 0
                 else 0.0,
-                "saldo_meta": max(0, prim["meta"] - sum(e["concluidas"] for e in eq_itens)),
-                "bateu_meta": sum(e["concluidas"] for e in eq_itens) >= prim["meta"],
+                "saldo_meta": (
+                    round(max(0.0, float(prim["meta"]) - float(realizado_eq_unico)), 2)
+                    if eh_fat
+                    else int(max(0, int(prim["meta"]) - conc_eq_unico))
+                ),
+                "bateu_meta": realizado_eq_unico >= prim["meta"] if prim["meta"] > 0 else True,
                 "top_servicos": [
                     {"servico": str(s[0]), "qtd": int(s[1]), "faturamento": round(float(s[2] or 0.0), 2)}
                     for s in rows_srv
@@ -4667,6 +4823,7 @@ def consultar_painel_producao_banco(
         "encontrado": True,
         "ciclo_selecionado": ciclo_resolvido or "Todos os ciclos",
         "ciclos_disponiveis": ciclos_disp,
+        "tipo_meta": tipo_meta_norm,
         "modo_contagem_os": modo_contagem_os,
         "metas_aplicadas": metas,
         "kpis": {
@@ -4975,6 +5132,7 @@ def consultar_pontos_mapa_banco(
     categorias: list[str] | None = None,
     destacar_fora_sla: bool = True,
     mapa_veiculos: dict[str, str] | None = None,
+    modo_categorias: str = "corte",
 ) -> dict[str, Any]:
     """Consulta geoespacial estritamente local para a visão `Mapa & Rota do Dia` (Fase 5).
 
@@ -4987,6 +5145,9 @@ def consultar_pontos_mapa_banco(
     - Quando o recorte contém exatamente 1 equipe e 1 dia, gera automaticamente a
       `rota_dia` cronológica numerada (`1 -> 2 -> 3...`) via `inicio_fim`.
     """
+    eh_cadastro = str(modo_categorias or "").strip().lower() == "cadastro"
+    ordem_cats_ativa = ORDEM_CATEGORIAS_CADASTRO if eh_cadastro else ORDEM_CATEGORIAS
+    classificador_cat = classificar_marcador_cadastro if eh_cadastro else classificar_marcador_operacao
     ciclos_disp = listar_ciclos_banco(fonte)["ciclos"]
     ciclo_resolvido: str | None = None
     if ciclo and str(ciclo).strip().casefold() not in {"todos", "todos os ciclos", ""}:
@@ -5006,7 +5167,7 @@ def consultar_pontos_mapa_banco(
                     "total_sem_gps": 0,
                     "total_fora_sergipe": 0,
                     "cobertura_gps_pct": 0.0,
-                    "contagem_categorias": {c: 0 for c in ORDEM_CATEGORIAS},
+                    "contagem_categorias": {c: 0 for c in ordem_cats_ativa},
                     "equipes_distintas": 0,
                     "datas_distintas": 0,
                 },
@@ -5146,7 +5307,7 @@ def consultar_pontos_mapa_banco(
     total_sem_gps = 0
     total_fora_sergipe = 0
     total_gps_valido = 0
-    contagem_categorias: dict[str, int] = {c: 0 for c in ORDEM_CATEGORIAS}
+    contagem_categorias: dict[str, int] = {c: 0 for c in ordem_cats_ativa}
     pontos_filtrados: list[dict[str, Any]] = []
     equipes_set: set[str] = set()
     datas_set: set[str] = set()
@@ -5179,7 +5340,7 @@ def consultar_pontos_mapa_banco(
         status_norm = str(r[7] or "").strip()
         tipo_ativ = str(r[8] or "").strip()
         dentro_sla = None if r[20] is None else bool(r[20])
-        categoria = classificar_marcador_operacao(
+        categoria = classificador_cat(
             status_norm,
             tipo_ativ,
             dentro_sla,

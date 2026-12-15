@@ -18,6 +18,7 @@
 # Configurações geradas em runtime pela UI / sincronização
 config.json
 config_fte.json
+config_cadastro.json
 sync_config.json
 
 # Ambiente virtual Python e caches
