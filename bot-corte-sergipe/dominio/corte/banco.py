@@ -1830,6 +1830,42 @@ def listar_ciclos_banco(fonte: Path | str | duckdb.DuckDBPyConnection) -> dict[s
     }
 
 
+def obter_dias_operacao_por_ciclo_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+) -> dict[str, dict[str, Any]]:
+    """Retorna a quantidade de dias de operação (e dias úteis seg-sex) por ciclo em ordem cronológica."""
+    with _usar_conexao(fonte, read_only=True) as con:
+        rows = con.execute(
+            f"""
+            SELECT
+                ciclo,
+                COUNT(DISTINCT data_atividade) AS dias_operacao,
+                COUNT(
+                    DISTINCT CASE
+                        WHEN DAYOFWEEK(data_atividade) BETWEEN 1 AND 5 THEN data_atividade
+                    END
+                ) AS dias_uteis_seg_sex,
+                MIN(data_atividade) AS data_inicio,
+                MAX(data_atividade) AS data_fim
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE ciclo IS NOT NULL AND data_atividade IS NOT NULL
+            GROUP BY ciclo
+            """
+        ).fetchall()
+
+    bruto: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        nome_ciclo = str(row[0])
+        bruto[nome_ciclo] = {
+            "dias_operacao": int(row[1] or 0),
+            "dias_uteis_seg_sex": int(row[2] or 0),
+            "data_inicio": row[3].isoformat() if isinstance(row[3], date) else (str(row[3]) if row[3] else None),
+            "data_fim": row[4].isoformat() if isinstance(row[4], date) else (str(row[4]) if row[4] else None),
+        }
+
+    return {c: bruto[c] for c in ordenar_ciclos(list(bruto.keys()))}
+
+
 def resumo_banco(fonte: Path | str | duckdb.DuckDBPyConnection) -> dict[str, Any]:
     """Retorna indicadores de sanidade do banco de 3 tabelas (100% LGPD-safe)."""
     with _usar_conexao(fonte, read_only=True) as con:
