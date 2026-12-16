@@ -17,7 +17,6 @@ from core.contratos import (
 )
 from dominio.cadastro.banco import BANCO_CADASTRO_PADRAO_PATH
 from core.resumo_executivo import (
-    gerar_resumo_executivo_markdown,
     gerar_resumo_executivo_pdf,
     montar_dados_resumo_executivo_corte,
     montar_dados_resumo_executivo_fte,
@@ -32,37 +31,6 @@ from core.sincronizacao import (
 )
 
 
-def _renderizar_downloads_resumo_executivo(
-    dados: dict[str, Any],
-    *,
-    chave_prefixo: str,
-    nome_arquivo_base: str,
-) -> None:
-    md_txt = gerar_resumo_executivo_markdown(dados)
-    pdf_bytes = gerar_resumo_executivo_pdf(dados)
-    c1, c2 = st.columns(2)
-    with c1:
-        st.download_button(
-            label="📝 Baixar Resumo Executivo (.md)",
-            data=md_txt.encode("utf-8"),
-            file_name=f"{nome_arquivo_base}.md",
-            mime="text/markdown",
-            width="stretch",
-            key=f"{chave_prefixo}_dl_md",
-        )
-    with c2:
-        st.download_button(
-            label="📕 Baixar Resumo Executivo (.pdf)",
-            data=pdf_bytes,
-            file_name=f"{nome_arquivo_base}.pdf",
-            mime="application/pdf",
-            width="stretch",
-            key=f"{chave_prefixo}_dl_pdf",
-        )
-    with st.expander("👁️ Pré-visualizar Resumo Executivo (Markdown)", expanded=False):
-        st.markdown(md_txt)
-
-
 def renderizar_bloco_resumo_executivo_corte(
     caminho_banco: Path,
     ciclo_sel: str | None,
@@ -70,47 +38,53 @@ def renderizar_bloco_resumo_executivo_corte(
     *,
     contrato_id: str = CONTRATO_CORTE,
 ) -> None:
-    """Bloco sob demanda para exportar o Resumo Executivo de Fechamento do Corte ou Cadastro."""
+    """Bloco sob demanda para gerar e baixar diretamente o Resumo Executivo em PDF."""
     eh_cadastro = contrato_id == CONTRATO_CADASTRO
     rotulo_btn = (
-        "📊 Gerar Resumo Executivo Cadastro (Markdown + PDF)"
+        "📕 Gerar e Baixar Resumo Executivo Cadastro (.pdf)"
         if eh_cadastro
-        else "📊 Gerar Resumo Executivo (Markdown + PDF)"
+        else "📕 Gerar e Baixar Resumo Executivo (.pdf)"
     )
-    chave_cache = "cadastro_resumo_exec_cache" if eh_cadastro else "corte_resumo_exec_cache"
-    chave_btn = "cadastro_btn_gerar_resumo_exec" if eh_cadastro else "corte_btn_gerar_resumo_exec"
-    chave_prefixo = "cadastro_exec" if eh_cadastro else "corte_exec"
-    nome_arq = "resumo_executivo_cadastro" if eh_cadastro else "resumo_executivo_corte"
+    chave_btn = "cadastro_dl_resumo_exec_pdf" if eh_cadastro else "corte_dl_resumo_exec_pdf"
+    ciclo_alvo = None if ciclo_sel == "Todos os ciclos" else ciclo_sel
+    sufixo_ciclo = (
+        "_" + str(ciclo_alvo).replace("/", "_").replace(" ", "_")
+        if ciclo_alvo
+        else ""
+    )
+    nome_arq = (
+        f"resumo_executivo_cadastro{sufixo_ciclo}.pdf"
+        if eh_cadastro
+        else f"resumo_executivo_corte{sufixo_ciclo}.pdf"
+    )
+    metas_cfg = config_atual.get("metas")
 
     st.divider()
     st.subheader("📑 Resumo Executivo de Fechamento (Diretoria)")
     st.caption(
-        "Consolida KPIs, metas financeiras (R$), faturamento, SLA, comparativo e ofensores."
+        "Consolida KPIs, dias trabalhados, R$/dia, projeção de fechamento, metas financeiras (R$), Top 10 piores equipes (Carro/Moto), SLA e ofensores."
         if eh_cadastro
-        else "Consolida KPIs, metas, faturamento, SLA, comparativo com o ciclo anterior e principais ofensores."
+        else "Consolida KPIs, dias trabalhados, R$/dia, projeção de fechamento, metas, Top 10 piores equipes (Carro/Moto), SLA, comparativo e ofensores."
     )
 
-    if st.button(
-        rotulo_btn,
-        key=chave_btn,
-        type="secondary",
-    ):
-        with st.spinner("Consolidando indicadores executivos..."):
-            dados = montar_dados_resumo_executivo_corte(
-                caminho_banco,
-                ciclo=None if ciclo_sel == "Todos os ciclos" else ciclo_sel,
-                metas_config=config_atual.get("metas"),
-                contrato_id=contrato_id,
-            )
-            st.session_state[chave_cache] = dados
-
-    dados_cache = st.session_state.get(chave_cache)
-    if isinstance(dados_cache, dict) and dados_cache.get("encontrado"):
-        _renderizar_downloads_resumo_executivo(
-            dados_cache,
-            chave_prefixo=chave_prefixo,
-            nome_arquivo_base=nome_arq,
+    def _gerar_pdf_sob_demanda() -> bytes:
+        dados = montar_dados_resumo_executivo_corte(
+            caminho_banco,
+            ciclo=ciclo_alvo,
+            metas_config=metas_cfg,
+            incluir_auditoria=False,
+            contrato_id=contrato_id,
         )
+        return gerar_resumo_executivo_pdf(dados)
+
+    st.download_button(
+        label=rotulo_btn,
+        data=_gerar_pdf_sob_demanda,
+        file_name=nome_arq,
+        mime="application/pdf",
+        type="secondary",
+        key=chave_btn,
+    )
 
 
 def renderizar_bloco_resumo_executivo_fte(
@@ -119,34 +93,30 @@ def renderizar_bloco_resumo_executivo_fte(
     data_fim: str | None,
     meta_por_agente: int,
 ) -> None:
-    """Bloco sob demanda para exportar o Resumo Executivo de Fechamento do FTE."""
+    """Bloco sob demanda para gerar e baixar diretamente o Resumo Executivo FTE em PDF."""
     st.divider()
     st.subheader("📑 Resumo Executivo de Fechamento (Diretoria)")
     st.caption(
-        "Consolida visitas, 5 categorias, taxa de conversão, metas por regional/agente e auditoria."
+        "Consolida visitas, 5 categorias, taxa de conversão, metas por regional/agente e ofensores."
     )
 
-    if st.button(
-        "📊 Gerar Resumo Executivo FTE (Markdown + PDF)",
-        key="fte_btn_gerar_resumo_exec",
-        type="secondary",
-    ):
-        with st.spinner("Consolidando indicadores executivos FTE..."):
-            dados = montar_dados_resumo_executivo_fte(
-                caminho_banco,
-                data_inicio=data_inicio,
-                data_fim=data_fim,
-                meta_por_agente=meta_por_agente,
-            )
-            st.session_state["fte_resumo_exec_cache"] = dados
-
-    dados_cache = st.session_state.get("fte_resumo_exec_cache")
-    if isinstance(dados_cache, dict) and dados_cache.get("encontrado"):
-        _renderizar_downloads_resumo_executivo(
-            dados_cache,
-            chave_prefixo="fte_exec",
-            nome_arquivo_base="resumo_executivo_fte",
+    def _gerar_pdf_fte_sob_demanda() -> bytes:
+        dados = montar_dados_resumo_executivo_fte(
+            caminho_banco,
+            data_inicio=data_inicio,
+            data_fim=data_fim,
+            meta_por_agente=meta_por_agente,
         )
+        return gerar_resumo_executivo_pdf(dados)
+
+    st.download_button(
+        label="📕 Gerar e Baixar Resumo Executivo FTE (.pdf)",
+        data=_gerar_pdf_fte_sob_demanda,
+        file_name="resumo_executivo_fte.pdf",
+        mime="application/pdf",
+        type="secondary",
+        key="fte_dl_resumo_exec_pdf",
+    )
 
 
 def renderizar_aba_sync_api(
