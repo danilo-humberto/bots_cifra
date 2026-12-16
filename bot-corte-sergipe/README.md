@@ -74,7 +74,17 @@ Os bancos DuckDB permanecem **100% locais**. Dados pessoais de moradores/cliente
 
 O modelo precisa de `Recurso`, `Data`, `Status da Atividade`, `Tipo de Atividade`, `Ordem de Serviço` e `Descrição do Serviço`. O código em `Recurso` identifica a equipe. A coluna `Motivo da Não Execução SER` tem prioridade sobre `Motivo Não Execução`. O sistema descarta canceladas e separa atividades auxiliares, como DDS e almoço, para que não gerem produção ou faturamento.
 
-A confirmação substitui somente as cargas diárias selecionadas. Reenviar o mesmo arquivo não soma novamente as OS. Uma falha durante a gravação desfaz o lote inteiro. O fechamento oficial substitui as diárias do ciclo e bloqueia novas cargas diárias desse período. Para corrigir um fechamento, use o fluxo de ciclo completo.
+A confirmação substitui somente as cargas diárias selecionadas. Reenviar o mesmo arquivo não soma novamente as OS. Uma falha durante a gravação desfaz o lote inteiro. A carga operacional do ciclo completo substitui as diárias do ciclo e bloqueia novas cargas diárias desse período.
+
+### Fechamento oficial do cliente em Corte & Religação
+
+1. Confira se a base operacional completa do ciclo está carregada com os IDs das atividades. Se as diárias não tiverem esses IDs, carregue primeiro a base operacional completa.
+2. Em **Painel & Configurações → Base & Importação → Fechamento oficial do cliente**, envie o boletim original em XLSX. A aba com nome terminado em GERAL deve conter um único ciclo, com uma linha por ID. A aba RECOMPOSIÇÃO, quando presente, detalha a medição por área.
+3. Confira ciclo, quantidade e total antes de clicar em **Confirmar fechamento oficial**. Use a mesma opção para retificar um boletim. A carga comum de ciclo e a carga diária ficam bloqueadas para ciclos aprovados.
+
+O sistema confere ID, ciclo, OS, data, serviço e status. Mantém as atividades internas sem OS e sem cobrança. Grava o **Valor a ser pago** em `fechamento.valor_item` com quatro casas decimais, inclusive quando o pagamento é zero. A tabela local `fechamento_cliente` guarda a primeira previsão, o pagamento com seis casas, a diferença, o valor unitário, o tipo de contrato, o status Sansys e os dados de recomposição. O reenvio preserva a primeira previsão. A tabela de preços permanece intacta.
+
+O boletim é aplicado ao banco local. Uma reconstrução completa do banco substitui esse histórico. Guarde uma cópia do banco e os boletins antes de reconstruir.
 
 ### Produção diária de Cadastro & Vistoria
 

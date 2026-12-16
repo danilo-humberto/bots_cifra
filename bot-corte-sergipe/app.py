@@ -898,6 +898,39 @@ def _renderizar_aba_banco(
             _resetar_contexto_ia()
             st.rerun()
 
+    if contrato_id == CONTRATO_CORTE and banco_pronto:
+        from dominio.corte.fechamento_cliente import (
+            importar_fechamento_cliente, ler_boletim, listar_fechamentos_cliente,
+        )
+
+        with st.expander("Fechamento oficial do cliente"):
+            st.caption("Envie o boletim original do cliente. A aprovação atualiza o pagamento por ID, "
+                       "preserva a previsão original e mantém os preços dos próximos ciclos.")
+            for ciclo, qtd, previsto, pago, ajuste in listar_fechamentos_cliente(destino_banco):
+                st.write(f"**{ciclo}** · {qtd} atividades · Previsto {_formatar_brl(previsto)} · "
+                         f"Aprovado {_formatar_brl(pago)} · Ajuste {_formatar_brl(ajuste)}")
+            bm = st.file_uploader("Boletim de medição com aba GERAL", type=["xlsx"], key="bm_cliente")
+            if bm is not None:
+                try:
+                    itens, _ = ler_boletim(bm)
+                except Exception as exc:
+                    st.error(f"Boletim inválido. {exc}")
+                else:
+                    st.info(f"Ciclo {itens.iloc[0]['ciclo']} · {len(itens)} atividades · "
+                            f"Pagamento {_formatar_brl(itens['aprovado'].sum())}")
+                    if st.button("Confirmar fechamento oficial", key="confirmar_bm"):
+                        try:
+                            importar_fechamento_cliente(bm, caminho_banco=destino_banco, nome_arquivo=bm.name)
+                        except Exception as exc:
+                            st.error(f"Fechamento não aplicado. {exc}")
+                        else:
+                            _recarregar_resumo_banco(destino_banco)
+                            _resetar_contexto_ia()
+                            st.session_state["bm_confirmado"] = True
+                            st.rerun()
+        if st.session_state.pop("bm_confirmado", False):
+            st.success("Fechamento oficial salvo no banco local. Tabela de preços preservada.")
+
     col_c1, col_c2, col_c3 = st.columns(3)
 
     with col_c1:

@@ -1375,6 +1375,12 @@ def reconstruir_banco_completo(
     }
 
 
+def ciclo_aprovado(con, ciclo: str) -> bool:
+    if not con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='fechamento_cliente'").fetchone():
+        return False
+    return bool(con.execute("SELECT 1 FROM fechamento_cliente WHERE ciclo=? LIMIT 1", [ciclo]).fetchone())
+
+
 def adicionar_ou_atualizar_ciclo_fechamento(
     fonte_ciclo: str | Path | BinaryIO | BytesIO,
     *,
@@ -1419,6 +1425,8 @@ def adicionar_ou_atualizar_ciclo_fechamento(
         con.execute("BEGIN TRANSACTION")
         try:
             for ch in chaves_ciclos:
+                if ciclo_aprovado(con, ch):
+                    raise ValueError("Ciclo já aprovado. Use o fechamento oficial do cliente para corrigir.")
                 con.execute(f"DELETE FROM {TABELA_FECHAMENTO} WHERE _ciclo_norm = ?", [ch])
             # Ao fechar o ciclo, retirar também as prévias operacionais desse período.
             if con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='_corte_diarias'").fetchone():

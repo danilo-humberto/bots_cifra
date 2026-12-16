@@ -230,6 +230,8 @@ def _conferir(con, lote):
     existente = _tem_diarias(con)
     for d in lote:
         # Uma linha sem vínculo com o lote diário pertence ao fechamento oficial.
+        if db.ciclo_aprovado(con, d.ciclo):
+            raise ValueError(f"Ciclo {d.ciclo} com fechamento oficial. Importação diária bloqueada.")
         diaria = """AND NOT EXISTS (SELECT 1 FROM _corte_diarias AS d
                     WHERE d.versao=f._aba_origem AND d.dia=f._data_atividade
                     AND d.regional=f.origem)""" if existente else ""
