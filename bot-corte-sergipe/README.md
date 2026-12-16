@@ -216,13 +216,23 @@ Implementadas em [`auditoria.py`](auditoria.py) (Corte) e [`auditoria_fte.py`](a
 
 ## 7. Visões da Interface (Streamlit)
 
+### Modelo e validação da IA
+
+Corte, Cadastro e FTE usam o mesmo modelo, `gemini-3.5-flash-lite`, para gerar SQL, analisar dados e redigir respostas. Para alterar o padrão, edite `MODELO_PADRAO` e `CONFIG_IA_PADRAO` em `core/ia.py` e reinicie o Streamlit. A chave `GEMINI_API_KEY` continua no ambiente ou no arquivo `.env`. As antigas preferências em JSON e variáveis de modelo são ignoradas.
+
+A validação semântica fica ativa com até duas correções por pergunta. Com `MODO_DEV=true`, o chat exibe consultas, resultados técnicos e consumo por pergunta. Use esse modo apenas em ambiente restrito.
+
+O dicionário de cada contrato explica como interpretar métricas e campos. A validação inspeciona a estrutura do SQL e detecta divergências conhecidas de dimensão, data, status, vendas e faturamento. Ela também se aplica aos gráficos SQL. Ainda é preciso conferir perguntas ambíguas ou combinações novas de filtros. As proteções de leitura e privacidade do banco funcionam mesmo com a validação semântica desativada.
+
+Execute `.\.venv\Scripts\python.exe -m core.avaliacao_ia` para verificar os 54 gabaritos locais sem chamadas externas. São 18 perguntas por contrato, com consultas de referência e valores esperados em dados fictícios.
+
 A aplicação ([`app.py`](app.py)) organiza a operação em **5 visões integradas** (ativas para ambos os contratos):
 
 1. **💬 Chatbot Analítico:** conversa em português com histórico, atalhos executivos de 1 clique, ferramentas determinísticas, SQL auditável em bloco expansível e gráficos interativos `Altair` (prontos + dinâmicos sob demanda) com download em PNG/SVG.
 2. **📊 Produção & Metas:** filtros combinados em tempo real, cartões KPI clicáveis, tabela hierárquica com barra de progresso de meta, alerta/cadastro rápido de equipes/agentes fora da lista, resumo pronto para **WhatsApp** e exportação em **CSV** e **PDF A4 Paisagem**.
 3. **🗺️ Mapa & Rota do Dia:** visualização geoespacial LGPD-safe, rota cronológica numerada `1 → N` e seleção em laço com exportação CSV / PDF A4 Paisagem + Google Maps.
 4. **🛡️ Auditoria & Monitoramento:** 5 detectores de anomalias, tabela paginada com busca e Google Maps, e monitoramento híbrido (Tempo Real + Ritmo) com *drill-down* para o mapa.
-5. **⚙️ Painel & Configurações:** importação incremental (Excel / Multi-CSV), remoção de duplicados, edição de metas, veículos, preços e agentes/aliases, exportação consolidada LGPD-safe e status da IA.
+5. **⚙️ Painel & Configurações:** importação incremental (Excel / Multi-CSV), remoção de duplicados, edição de metas, veículos, preços e agentes/aliases e exportação consolidada LGPD-safe.
 
 ---
 

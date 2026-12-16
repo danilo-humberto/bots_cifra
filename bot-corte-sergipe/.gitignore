@@ -19,6 +19,8 @@
 config.json
 config_fte.json
 config_cadastro.json
+ia_*.json
+avaliacao_ia_*.json
 sync_config.json
 
 # Ambiente virtual Python e caches

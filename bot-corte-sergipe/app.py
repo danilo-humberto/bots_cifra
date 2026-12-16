@@ -12,7 +12,7 @@ Arquitetura visual:
        (Ritmo do Ciclo + Tempo Real) com drill-down direto para a Rota do Dia.
     5. `⚙️ Painel & Configurações`: central em largura total para indicadores do banco,
        cargas (novo ciclo / equipes / reconstrução), exportação consolidada (.csv/.xlsx),
-       metas, editor da tabela de preços (`servicos_valores`), veículos e IA.
+       metas, editor da tabela de preços (`servicos_valores`) e veículos.
 """
 
 from __future__ import annotations
@@ -26,9 +26,8 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
+from core.ia import carregar_ia
 from core.agente import (
-    MODELO_PADRAO,
-    MODELOS_SUGERIDOS,
     RegistroFerramenta,
     montar_atalhos_executivos,
     montar_atalhos_executivos_cadastro,
@@ -280,10 +279,6 @@ def _selecionar_contrato(contrato_id: str | None) -> None:
 def _inicializar_estado() -> None:
     if "contrato_ativo" not in st.session_state:
         st.session_state["contrato_ativo"] = None
-    if "chave_api_sessao" not in st.session_state:
-        st.session_state["chave_api_sessao"] = ""
-    if "modelo_escolhido" not in st.session_state:
-        st.session_state["modelo_escolhido"] = (os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
 
     contrato_atual = st.session_state.get("contrato_ativo")
     if contrato_atual in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
@@ -346,10 +341,7 @@ def _resetar_contexto_ia() -> None:
 
 
 def _obter_chave_api() -> str:
-    chave_env = (os.getenv("GEMINI_API_KEY") or "").strip()
-    if chave_env:
-        return chave_env
-    return str(st.session_state.get("chave_api_sessao") or "").strip()
+    return (os.getenv("GEMINI_API_KEY") or "").strip()
 
 
 def _eh_modo_dev() -> bool:
@@ -624,8 +616,13 @@ def _renderizar_consultas_sql(ferramentas: list[RegistroFerramenta]) -> None:
                 st.error(str(res["erro"]))
 
 
-def _renderizar_auditoria(ferramentas: list[RegistroFerramenta]) -> None:
-    if not ferramentas or not _eh_modo_dev():
+def _renderizar_auditoria(ferramentas: list[RegistroFerramenta], chamadas=None) -> None:
+    if not _eh_modo_dev():
+        return
+    if chamadas:
+        with st.expander("Modelos, tempo e consumo da pergunta"):
+            st.dataframe(chamadas, hide_index=True, width="stretch")
+    if not ferramentas:
         return
     _renderizar_consultas_sql(ferramentas)
     with st.expander(f"Auditoria dos cálculos ({len(ferramentas)} consulta(s) em DuckDB SQL)"):
@@ -638,7 +635,6 @@ def _processar_pergunta(
     pergunta: str,
     caminho_banco: Path,
     chave_api: str,
-    modelo: str,
     *,
     contrato_id: str = CONTRATO_CORTE,
 ) -> None:
@@ -655,20 +651,28 @@ def _processar_pergunta(
     with st.chat_message("assistant"):
         with st.spinner("Analisando os dados e preparando resposta..."):
             try:
+                politica = carregar_ia(contrato_id)
+                anterior = st.session_state.get("politica_turno")
+                if anterior != politica:
+                    _resetar_contexto_ia()
+                contexto = ""
+                if anterior == politica and len(st.session_state["mensagens"]) >= 3:
+                    contexto = st.session_state["mensagens"][-3]["content"][:1000]
                 resposta = perguntar_ao_agente(
                     pergunta=pergunta,
                     caminho_banco=caminho_banco,
                     config=cfg_contrato,
                     previous_interaction_id=st.session_state["interaction_id"],
                     api_key=chave_api,
-                    modelo=modelo,
+                    config_ia=politica,
+                    contexto=contexto,
                     contrato_id=contrato_id,
                 )
             except Exception as exc:
                 if _eh_modo_dev():
                     msg_erro = (
                         f"Não foi possível concluir a consulta: **{exc}**\n\n"
-                        "Verifique a chave `GEMINI_API_KEY` em **Painel & Configurações → IA** "
+                        "Verifique a chave `GEMINI_API_KEY` no arquivo .env "
                         "e a conexão com a internet."
                     )
                 else:
@@ -681,10 +685,11 @@ def _processar_pergunta(
                 return
 
         st.session_state["interaction_id"] = resposta.interaction_id
+        st.session_state["politica_turno"] = politica
         st.markdown(resposta.texto)
         if resposta.graficos:
             _renderizar_graficos(resposta.graficos)
-        _renderizar_auditoria(resposta.ferramentas_usadas)
+        _renderizar_auditoria(resposta.ferramentas_usadas, resposta.chamadas)
 
         st.session_state["mensagens"].append(
             {
@@ -692,6 +697,7 @@ def _processar_pergunta(
                 "content": resposta.texto,
                 "graficos": resposta.graficos,
                 "ferramentas": resposta.ferramentas_usadas,
+                "chamadas": resposta.chamadas,
             }
         )
 
@@ -732,7 +738,6 @@ def _renderizar_view_chatbot(contrato_id: str = CONTRATO_CORTE) -> None:
     banco_ativo_str: str | None = st.session_state["banco_ativo"]
     caminho_banco = Path(banco_ativo_str) if banco_ativo_str else None
     chave_api = _obter_chave_api()
-    modelo = st.session_state["modelo_escolhido"]
 
     st.title(
         "💬 Assistente de Cadastro & Faturamento"
@@ -770,7 +775,7 @@ def _renderizar_view_chatbot(contrato_id: str = CONTRATO_CORTE) -> None:
                 if msg.get("graficos"):
                     _renderizar_graficos(msg["graficos"])
                 if msg.get("ferramentas"):
-                    _renderizar_auditoria(msg["ferramentas"])
+                    _renderizar_auditoria(msg["ferramentas"], msg.get("chamadas"))
 
     placeholder_chat = (
         "Pergunte sobre resumo executivo, metas em R$, faturamento concluído vs. improdutivas (R$ 11,82), Viabilidade/Vistoria, SLA ou peça um gráfico..."
@@ -787,7 +792,6 @@ def _renderizar_view_chatbot(contrato_id: str = CONTRATO_CORTE) -> None:
             pergunta_usuario,
             caminho_banco,
             chave_api,
-            modelo,
             contrato_id=contrato_id,
         )
 
@@ -798,7 +802,6 @@ def _renderizar_view_chatbot_fte() -> None:
     banco_fte_str: str | None = st.session_state.get("banco_fte_ativo")
     caminho_banco = Path(banco_fte_str) if banco_fte_str else BANCO_FTE_PADRAO_PATH
     chave_api = _obter_chave_api()
-    modelo = st.session_state["modelo_escolhido"]
 
     st.title("💬 Assistente Analítico — FTE")
 
@@ -826,7 +829,7 @@ def _renderizar_view_chatbot_fte() -> None:
                 if msg.get("graficos"):
                     _renderizar_graficos(msg["graficos"])
                 if msg.get("ferramentas"):
-                    _renderizar_auditoria(msg["ferramentas"])
+                    _renderizar_auditoria(msg["ferramentas"], msg.get("chamadas"))
 
     pergunta_usuario = st.chat_input(
         "Pergunte sobre visitas, 5 categorias, conversão de vendas, metas por agente/equipe, ritmo horário, município ou peça um gráfico..."
@@ -840,7 +843,6 @@ def _renderizar_view_chatbot_fte() -> None:
             pergunta_usuario,
             caminho_banco,
             chave_api,
-            modelo,
             contrato_id=CONTRATO_FTE,
         )
 
@@ -1544,42 +1546,8 @@ def _renderizar_aba_precos_e_veiculos(
                 st.rerun()
 
 
-def _renderizar_aba_ia() -> None:
-    st.subheader("🤖 Configuração da Inteligência Artificial (Gemini)")
-    chave_env = (os.getenv("GEMINI_API_KEY") or "").strip()
-
-    if chave_env:
-        st.success("✅ `GEMINI_API_KEY` carregada automaticamente do arquivo `.env`.")
-    else:
-        nova_chave = st.text_input(
-            "Chave GEMINI_API_KEY (válida apenas nesta sessão)",
-            value=st.session_state.get("chave_api_sessao", ""),
-            type="password",
-            help="A chave digitada aqui não é salva em disco. Para uso permanente, configure no arquivo `.env`.",
-        ).strip()
-        st.session_state["chave_api_sessao"] = nova_chave
-
-    modelo_atual = st.session_state["modelo_escolhido"]
-    opcoes_modelo = list(MODELOS_SUGERIDOS)
-    if modelo_atual not in opcoes_modelo:
-        opcoes_modelo.insert(0, modelo_atual)
-
-    modelo_selecionado = st.selectbox(
-        "Modelo Gemini ativo",
-        options=opcoes_modelo,
-        index=opcoes_modelo.index(modelo_atual),
-    )
-    st.session_state["modelo_escolhido"] = modelo_selecionado
-
-    st.divider()
-    if st.button("🗑️ Limpar histórico da conversa do Chatbot"):
-        st.session_state["mensagens"] = []
-        _resetar_contexto_ia()
-        st.success("Histórico de conversa limpo!")
-
-
 def _renderizar_view_painel(contrato_id: str = CONTRATO_CORTE) -> None:
-    """View 2: Central completa de indicadores, banco, exportação, metas, preços e IA."""
+    """View 2: Central completa de indicadores, banco, exportação, metas e preços."""
     resumo: dict[str, Any] | None = st.session_state["resumo_banco"]
     metadados: dict[str, Any] | None = st.session_state["metadados_banco"]
     pendencias: dict[str, Any] | None = st.session_state["pendencias_banco"]
@@ -1602,9 +1570,6 @@ def _renderizar_view_painel(contrato_id: str = CONTRATO_CORTE) -> None:
         "🎯 Metas & Regras",
         "💰 Preços & Veículos",
     ]
-    if _eh_modo_dev():
-        nomes_abas.append("🤖 Inteligência Artificial")
-
     abas = st.tabs(nomes_abas)
     with abas[0]:
         _renderizar_aba_banco(caminho_banco, resumo, metadados, pendencias, contrato_id=contrato_id)
@@ -1614,9 +1579,6 @@ def _renderizar_view_painel(contrato_id: str = CONTRATO_CORTE) -> None:
         _renderizar_aba_metas(contrato_id=contrato_id)
     with abas[3]:
         _renderizar_aba_precos_e_veiculos(caminho_banco, resumo, contrato_id=contrato_id)
-    if _eh_modo_dev():
-        with abas[4]:
-            _renderizar_aba_ia()
 
 
 def _navegar_para_view(destino: str) -> None:
@@ -1691,7 +1653,6 @@ def main() -> None:
                 config_fte=st.session_state.get("config_fte") or carregar_config_fte(),
                 on_banco_atualizado=_ao_atualizar_fte,
                 on_config_atualizada=_ao_atualizar_config_fte,
-                renderizar_aba_ia_cb=_renderizar_aba_ia if _eh_modo_dev() else None,
                 modo_dev=_eh_modo_dev(),
             )
         return
