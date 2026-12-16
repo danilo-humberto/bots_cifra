@@ -7,10 +7,61 @@ from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from core.agente import perguntar_ao_agente
+from core.contratos import CONTRATO_CADASTRO, CONTRATO_CORTE, obter_contrato
 from core.config import config_padrao
 from core.dados import preparar_dataframe
+
+
+@pytest.mark.parametrize("contrato_id", [CONTRATO_CORTE, CONTRATO_CADASTRO])
+def test_ranking_diario_separa_regional_cidade_e_dia(tmp_path, contrato_id):
+    from datetime import datetime, timedelta, timezone
+    from io import BytesIO
+    from dominio.corte.banco import inicializar_banco_corte, adicionar_ou_atualizar_ciclo_fechamento
+    from dominio.cadastro.banco import inicializar_banco_cadastro, adicionar_ou_atualizar_ciclo_cadastro
+
+    banco = tmp_path / f"{contrato_id}.duckdb"
+    if contrato_id == CONTRATO_CADASTRO:
+        inicializar_banco_cadastro(banco)
+        importar = adicionar_ou_atualizar_ciclo_cadastro
+    else:
+        inicializar_banco_corte(banco)
+        importar = adicionar_ou_atualizar_ciclo_fechamento
+    hoje = datetime.now(timezone(timedelta(hours=-3))).date()
+    linhas = ["data;ciclo;equipe;status_atividade;ordem_servico;descricao_servico;origem;cidade"]
+    for n, (origem, cidade, status) in enumerate([
+        ("Metropolitano", "Aracaju", "concluido"),
+        ("Metropolitana", "Socorro", "concluido"),
+        ("Metropolitana", "Socorro", "concluido"),
+        ("Metropolitana", "Aracaju", "concluido"),
+        ("Sul", "Estancia", "concluido"),
+        ("Sul", "Estancia", "concluido"),
+        ("Sul", "Estancia", "concluido"),
+        ("Sul", "Estancia", "pendente"),
+        ("Sul", "Estancia", "nao concluido"),
+    ]):
+        linhas.append(f"{hoje};10/12/2026;SER108T;{status};{100+n};Teste;{origem};{cidade}")
+    linhas.append(linhas[5])  # Repetição da mesma OS concluída no Sul.
+    linhas.append(f"{hoje-timedelta(days=2)};10/12/2026;SER108T;concluido;900;Teste;Sul;Estancia")
+    importar(
+        BytesIO("\n".join(linhas).encode()), caminho_banco=banco, nome_arquivo="base.csv",
+    )
+
+    def consultar(pergunta):
+        return perguntar_ao_agente(pergunta, caminho_banco=banco, contrato_id=contrato_id, client=object())
+
+    regional = consultar("Qual regional produziu mais hoje?")
+    assert regional.ferramentas_usadas[0].resultado["ranking"] == [
+        {"nome": "Metropolitana", "concluidas": 4}, {"nome": "Sul", "concluidas": 3},
+    ]
+    assert "Metropolitana" in regional.texto and "ESTANCIA" not in regional.texto
+    cidade = consultar("Qual município produziu mais hoje?")
+    assert cidade.ferramentas_usadas[0].resultado["ranking"][0] == {"nome": "ESTANCIA", "concluidas": 3}
+    sem_carga = consultar("Qual regional produziu mais ontem?").texto
+    assert "Não há registros" in sem_carga and obter_contrato(contrato_id).nome in sem_carga
+    assert "Sul" in consultar(f"Produção por regional em {hoje-timedelta(days=2):%d/%m/%Y}").texto
 
 
 class _FakeInteractionsResource:

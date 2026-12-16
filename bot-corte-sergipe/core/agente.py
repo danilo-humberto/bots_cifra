@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -20,6 +22,7 @@ import pandas as pd
 from google import genai
 
 from dominio.corte.banco import (
+    ranking_producao_diaria_banco,
     LIMITE_LINHAS_SQL_MAXIMO,
     LIMITE_LINHAS_SQL_PADRAO,
     avaliar_metas_banco,
@@ -62,6 +65,7 @@ from core.contratos import (
     verificar_capacidade,
 )
 from core.dados import (
+    normalizar_chave_texto,
     DIMENSOES_GRAFICO_PERMITIDAS,
     avaliar_metas,
     contar_operadores,
@@ -1761,6 +1765,82 @@ def _criar_cliente(api_key: str | None = None) -> genai.Client:
     return genai.Client(api_key=chave)
 
 
+def _ranking_diario_os(
+    pergunta: str, banco: Path | str, hoje: date, config: dict, contrato_id: str,
+) -> RespostaAgente | None:
+    """Resolve rankings diários simples localmente. Recortes adicionais seguem para o agente."""
+    texto = normalizar_chave_texto(pergunta).strip(" ?!.")
+    grupo = r"(regional|regiao|cidade|municipio)"
+    padrao = (
+        rf"(?:qual (?:foi )?(?:a |o )?{grupo} (?:que )?(?:mais produziu|produziu mais|"
+        r"teve (?:a )?maior producao|concluiu mais os)|"
+        rf"(?:ranking de producao|producao|os concluidas) por {grupo})"
+        r" (?:de |em |no dia )?(hoje|ontem|\d{1,2}/\d{1,2}/\d{4})"
+    )
+    match = re.fullmatch(padrao, texto)
+    if not match:
+        return None
+    alvo, agrupamento, quando = match.groups()
+    dimensao = "regional" if (alvo or agrupamento) in {"regional", "regiao"} else "cidade"
+    if quando in ("hoje", "ontem"):
+        dia = hoje if quando == "hoje" else hoje - timedelta(days=1)
+    else:
+        try:
+            dia = datetime.strptime(quando, "%d/%m/%Y").date()
+        except ValueError:
+            return None
+    unicas = config.get("modo_contagem_os", MODO_CONTAGEM_UNICA) == MODO_CONTAGEM_UNICA
+    dados = ranking_producao_diaria_banco(banco, dia, dimensao, os_unicas=unicas)
+    registro = RegistroFerramenta("ranking_producao_diaria", {
+        "dia": dia.isoformat(), "dimensao": dimensao, "os_unicas": unicas,
+    }, dados)
+    ranking = dados["ranking"]
+    data_br = dados["data"]
+    if not dados["tem_dados"]:
+        resposta = f"Não há registros de OS para **{data_br}** na base de {obter_contrato(contrato_id).nome}."
+    elif not ranking:
+        resposta = f"Não há OS concluídas com {dimensao} identificada em **{data_br}**."
+    else:
+        maior = ranking[0]["concluidas"]
+        lideres = [item["nome"] for item in ranking if item["concluidas"] == maior]
+        if len(lideres) == 1:
+            resposta = f"**{lideres[0]}** lidera a produção por {dimensao} em **{data_br}** com **{maior} OS concluídas**."
+        else:
+            resposta = f"Empate na liderança por {dimensao} em **{data_br}** entre **{', '.join(lideres)}**, com {maior} OS concluídas cada."
+        resposta += f"\n\n| {dimensao.title()} | OS concluídas |\n|---|---:|"
+        for item in ranking[:10]:
+            resposta += f"\n| {item['nome']} | {item['concluidas']} |"
+        if dados["ultima_conclusao"]:
+            resposta += f"\n\nÚltima conclusão registrada às **{dados['ultima_conclusao']}**."
+        resposta += " Contagem por OS única em cada grupo." if unicas else " Contagem por linha concluída."
+    if dados["sem_identificacao"]:
+        resposta += f"\n\nFora do ranking por falta de {dimensao} identificada — {dados['sem_identificacao']} OS concluídas."
+    return RespostaAgente(resposta, None, [registro])
+
+
+def _ranking_diario_fte(pergunta, banco, hoje):
+    match = re.fullmatch(
+        r"qual (?:a |o )?(regional|cidade|municipio) (?:teve|realizou) mais (visitas|vendas) (hoje|ontem)",
+        normalizar_chave_texto(pergunta).strip(" ?!."),
+    )
+    if not match:
+        return None
+    alvo, medida, quando = match.groups()
+    dia = hoje - timedelta(days=int(quando == "ontem"))
+    metrica = "total_visitas" if medida == "visitas" else "vendas"
+    args = dict(nivel="regional" if alvo == "regional" else "municipio", metrica=metrica,
+                data_inicio=dia.isoformat(), data_fim=dia.isoformat(), top_n=100)
+    dados = consultar_ranking_fte(banco, **args)
+    itens = dados.get("itens", [])
+    if itens and itens[0][metrica]:
+        maior = itens[0][metrica]
+        nomes = ", ".join(r["nome"] for r in itens if r[metrica] == maior)
+        texto = f"**{nomes}** em primeiro lugar com **{maior} {medida}** em {dia:%d/%m/%Y}."
+    else:
+        texto = f"Não há {medida} registradas no FTE em {dia:%d/%m/%Y}."
+    return RespostaAgente(texto, None, [RegistroFerramenta("consultar_ranking_fte", args, dados)])
+
+
 def perguntar_ao_agente(
     pergunta: str,
     df: pd.DataFrame | None = None,
@@ -1780,6 +1860,14 @@ def perguntar_ao_agente(
 
     contrato_valido = validar_contrato_id(contrato_id)
     system_prompt, declaracoes_ferramentas = obter_configuracao_agente_contrato(contrato_valido)
+    hoje = datetime.now(timezone(timedelta(hours=-3))).date()
+    if caminho_banco is not None:
+        ranking = (_ranking_diario_fte(pergunta, caminho_banco, hoje) if contrato_valido == CONTRATO_FTE
+                   else _ranking_diario_os(pergunta, caminho_banco, hoje, config or {}, contrato_valido))
+        if ranking is not None:
+            return ranking
+        if re.search(r"\b(hoje|ontem|amanhã)\b", pergunta, re.I):
+            system_prompt += f"\nData de hoje em Sergipe: {hoje:%d/%m/%Y}."
     cliente_genai = client or _criar_cliente(api_key=api_key)
     modelo_escolhido = (modelo or os.getenv("GEMINI_MODEL") or MODELO_PADRAO).strip()
     graficos_gerados: list[EspecificacaoGrafico] = []

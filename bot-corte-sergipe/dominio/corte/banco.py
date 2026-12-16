@@ -4310,6 +4310,42 @@ END
 """.strip()
 
 
+def ranking_producao_diaria_banco(
+    fonte: Path | str | duckdb.DuckDBPyConnection,
+    dia: date,
+    dimensao: str,
+    *,
+    os_unicas: bool = True,
+) -> dict[str, Any]:
+    """Usa a mesma definição de regional do painel, independente do município da OS."""
+    expressoes = {
+        "regional": _EXPR_REGIONAL_SQL,
+        "cidade": "NULLIF(UPPER(TRIM(cidade)), '')",
+    }
+    expressao = expressoes[dimensao]
+    contagem = "COUNT(DISTINCT ordem_servico)" if os_unicas else "COUNT(*)"
+    with _usar_conexao(fonte) as con:
+        linhas = con.execute(f"""
+            SELECT {expressao} AS grupo,
+                   {contagem} FILTER (WHERE status_norm = 'concluido') AS concluidas,
+                   MAX(fim_execucao_ts) FILTER (WHERE status_norm = 'concluido') AS ultima
+            FROM {VIEW_ENRIQUECIDA}
+            WHERE data_atividade = ? AND ordem_servico IS NOT NULL AND TRIM(ordem_servico) <> ''
+            GROUP BY 1 ORDER BY 2 DESC, 1
+        """, [dia]).fetchall()
+    ultima = max((hora for _, _, hora in linhas if hora), default=None)
+    return {
+        "data": dia.strftime("%d/%m/%Y"),
+        "dimensao": dimensao,
+        "os_unicas": os_unicas,
+        "tem_dados": bool(linhas),
+        "ultima_conclusao": ultima.strftime("%H:%M") if ultima else None,
+        "sem_identificacao": sum(n for nome, n, _ in linhas if nome in (None, "Sem Regional")),
+        "ranking": [{"nome": nome, "concluidas": n} for nome, n, _ in linhas
+                    if nome not in (None, "Sem Regional") and n],
+    }
+
+
 def cadastrar_equipe_banco(
     codigo_equipe: str,
     colaborador: str,
