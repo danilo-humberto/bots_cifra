@@ -147,7 +147,8 @@ def inicializar_banco_cadastro(
     with _usar_conexao(destino, read_only=False) as con:
         migrations = _aplicar_migrations_pendentes(con)
         if popular_cadastros_padrao:
-            qtd_eq = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_EQUIPES}").fetchone()[0])
+            # Consumir o resultado inteiro antes de registrar DataFrames na mesma conexão.
+            qtd_eq = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_EQUIPES}").fetchall()[0][0])
             if qtd_eq == 0:
                 if fonte_equipes is not None:
                     df_eq, _ = ler_equipes_codigos_toa(fonte_equipes)
@@ -166,7 +167,7 @@ def inicializar_banco_cadastro(
                         duracao_segundos=0.0,
                     )
 
-            qtd_sv = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_SERVICOS}").fetchone()[0])
+            qtd_sv = int(con.execute(f"SELECT COUNT(*) FROM {TABELA_SERVICOS}").fetchall()[0][0])
             if qtd_sv == 0:
                 if fonte_valores is not None:
                     df_sv, _ = ler_servicos_valores_cadastro(fonte_valores)

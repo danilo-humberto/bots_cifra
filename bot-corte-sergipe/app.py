@@ -888,6 +888,14 @@ def _renderizar_aba_banco(
     else:
         st.warning("Nenhuma base carregada ainda. Use **Recarregar Base Completa** abaixo.")
 
+    if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO} and banco_pronto:
+        from dominio.corte.ui_diarias import renderizar_diarias
+
+        if renderizar_diarias(destino_banco, contrato_id=contrato_id):
+            _recarregar_resumo_banco(destino_banco)
+            _resetar_contexto_ia()
+            st.rerun()
+
     col_c1, col_c2, col_c3 = st.columns(3)
 
     with col_c1:

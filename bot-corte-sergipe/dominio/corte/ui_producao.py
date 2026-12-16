@@ -422,6 +422,13 @@ def renderizar_view_producao_metas(
                 key="painel_atividades",
             )
 
+        dia = st.selectbox(
+            "Dia de produção", [None, *opcoes["dias"]],
+            format_func=lambda d: "/".join(d.split("-")[::-1]) if d else "Todos os dias",
+            key="painel_dia_cadastro" if eh_cadastro else "painel_dia_corte",
+        )
+        if dia:
+            st.caption("A produção é do dia selecionado. As metas continuam sendo as do ciclo.")
         c_opt1, c_opt2, c_opt3, c_opt4 = st.columns([1.2, 1.2, 1.2, 1.0])
         with c_opt1:
             ocultar_zerados = st.checkbox(
@@ -463,6 +470,7 @@ def renderizar_view_producao_metas(
     dados = consultar_painel_producao_banco(
         caminho_banco,
         ciclo=None if ciclo_escolhido == "Todos os ciclos" else ciclo_escolhido,
+        dia=dia,
         regionais=regionais_sel or None,
         veiculos=veiculos_sel or None,
         equipes=equipes_sel or None,
@@ -475,6 +483,8 @@ def renderizar_view_producao_metas(
         tipo_meta=tipo_meta,
     )
 
+    if dia:
+        dados["ciclo_selecionado"] += " · Dia " + "/".join(dia.split("-")[::-1])
     kpis = dados["kpis"]
     filtros_ativos = {
         "regionais": regionais_sel,
@@ -555,7 +565,7 @@ def renderizar_view_producao_metas(
         ("total_os", "📋 Total OS", _fmt_int(kpis["total_os"]), f"{kpis['total_equipes']} equipe(s) ativas"),
         ("concluidas", "✅ Concluídas", _fmt_int(kpis["concluidas"]), f"{kpis['equipes_bateram_meta']} de {kpis['total_equipes']} bateram a meta"),
         ("improdutivas", "🚫 Improdutivas", _fmt_int(kpis["improdutivas"]), "OS não concluídas no recorte"),
-        ("taxa_execucao_pct", "📈 Taxa de Execução %", _fmt_pct(kpis["taxa_execucao_pct"]), "Concluídas / Total OS"),
+        ("taxa_execucao_pct", "📈 Taxa de Execução %", _fmt_pct(kpis["taxa_execucao_pct"]), "Concluídas / OS encerradas"),
         ("sla_pct", "⏱️ SLA no Prazo %", _fmt_pct(kpis["sla_pct"]), f"{_fmt_int(kpis['sla_avaliados'])} OS avaliadas"),
         ("faturamento", "💰 Faturamento Total", _fmt_brl(kpis["faturamento_total"]), f"Atingimento geral da meta: {_fmt_pct(kpis['pct_meta_geral'])}"),
     ]
@@ -674,6 +684,9 @@ def renderizar_view_producao_metas(
     with st.expander("👁️ Visualizar texto do Resumo WhatsApp", expanded=False):
         st.code(texto_wpp, language="markdown")
 
+    if dia:
+        st.caption("Selecione todos os dias para ver o resumo executivo do ciclo.")
+        return
     renderizar_bloco_resumo_executivo_corte(
         caminho_banco=caminho_banco,
         ciclo_sel=ciclo_escolhido,

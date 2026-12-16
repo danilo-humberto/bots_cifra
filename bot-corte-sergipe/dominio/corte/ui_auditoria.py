@@ -1041,6 +1041,18 @@ def renderizar_view_auditoria_monitoramento(
 
     mapa_veiculos_json = json.dumps(config_atual.get("mapa_veiculos") or {}, sort_keys=True)
 
+    if contrato_id in {CONTRATO_CORTE, CONTRATO_CADASTRO}:
+        from dominio.corte.diarias import consultar_auxiliares
+
+        aux = consultar_auxiliares(caminho_banco, ciclo_param)
+        if not aux.empty:
+            for coluna, escolhas in (("Regional", regionais_sel), ("Equipe", equipes_sel), ("Veiculo", veiculos_sel)):
+                if escolhas:
+                    aux = aux[aux[coluna].isin(escolhas)]
+            with st.expander(f"Atividades auxiliares sem OS ({len(aux)})"):
+                st.caption("Registros das bases diárias. Não entram na produção, nas metas ou no faturamento.")
+                st.dataframe(aux, hide_index=True, width="stretch")
+
     tab_anom, tab_mon = st.tabs(
         [
             "🔍 Auditoria de Anomalias",

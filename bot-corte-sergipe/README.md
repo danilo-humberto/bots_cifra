@@ -64,6 +64,33 @@ Os bancos DuckDB permanecem **100% locais**. Dados pessoais de moradores/cliente
 
 ## 3. Regras de Negócio — Contrato Corte & Religação
 
+### Importar a produção diária no Streamlit
+
+1. Em **Corte & Religação → Painel & Configurações → Base & Importação**, abra **Importar produção diária de Corte**.
+2. Selecione um ou mais arquivos `.xlsx` ou `.csv`. Pode misturar os formatos no mesmo envio. O Excel deve ter uma única aba. O CSV aceita UTF-8 ou Windows-1252 com ponto e vírgula, vírgula ou tabulação. Use a extração acumulada mais recente, com um arquivo completo por dia e regional. Não envie apenas as novidades da última hora.
+3. Confira a regional sugerida pelo nome do arquivo e corrija se necessário. A data vem das linhas da planilha. O ciclo começa no dia 10 e termina no dia 9 do mês seguinte.
+4. Compare a quantidade de OS com a anterior. Se houver redução, confira se a exportação está completa e se é a mais recente. O modelo não informa a hora de extração. Confirme os avisos e clique em **Confirmar importação diária**.
+5. Em **Produção & Metas**, escolha o ciclo, o dia e a regional. As metas continuam sendo as do ciclo. O mapa usa as coordenadas disponíveis. A **Auditoria** apresenta as atividades sem OS em uma lista separada.
+
+O modelo precisa de `Recurso`, `Data`, `Status da Atividade`, `Tipo de Atividade`, `Ordem de Serviço` e `Descrição do Serviço`. O código em `Recurso` identifica a equipe. A coluna `Motivo da Não Execução SER` tem prioridade sobre `Motivo Não Execução`. O sistema descarta canceladas e separa atividades auxiliares, como DDS e almoço, para que não gerem produção ou faturamento.
+
+A confirmação substitui somente as cargas diárias selecionadas. Reenviar o mesmo arquivo não soma novamente as OS. Uma falha durante a gravação desfaz o lote inteiro. O fechamento oficial substitui as diárias do ciclo e bloqueia novas cargas diárias desse período. Para corrigir um fechamento, use o fluxo de ciclo completo.
+
+### Produção diária de Cadastro & Vistoria
+
+Em **Cadastro & Vistoria → Painel & Configurações → Base & Importação**, use **Importar produção diária de Cadastro**. O fluxo de arquivos acumulados, datas, regionais e proteção de ciclos fechados é o mesmo descrito acima. Cada contrato grava no seu próprio banco. O Cadastro também aceita `Equipe` em lugar de `Recurso`.
+
+Confira o faturamento previsto por arquivo antes de confirmar. Em OS encerradas, o sistema preserva `Valor Item` quando preenchido, inclusive zero. Quando a coluna está ausente ou a célula está vazia, valem as regras abaixo.
+
+| Situação | Faturamento |
+|---|---|
+| Concluída | Preço do serviço na tabela do Cadastro |
+| Não concluída por Inexistência de Rede - Postergar | R$ 0,00 |
+| Demais não concluídas | Valor de improdutiva da tabela, com padrão de R$ 11,82 |
+| Pendente, em rota, iniciada ou auxiliar sem OS | R$ 0,00 |
+
+O sistema exibe um aviso se houver serviço concluído sem preço, visita improdutiva sem motivo ou recurso sem código. O total fica parcial quando faltam preços. Confira as pendências antes de usar o valor para gestão. O filtro **Dia de produção** restringe os resultados do painel e mantém as metas financeiras do ciclo.
+
 ### 3.1 Modelo Relacional (3 Tabelas)
 - `fechamento`: registros operacionais das OS importados por carga incremental de ciclo.
 - `equipes`: cadastro oficial de equipes/colaboradores (originado da aba `Códigos TOA`), contendo código normalizado, nome do colaborador, função, contrato, cidade e tipo de veículo (`Moto` ou `Carro`).

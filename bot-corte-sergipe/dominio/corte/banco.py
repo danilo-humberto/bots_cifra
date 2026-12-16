@@ -953,17 +953,12 @@ def extrair_servicos_valores_do_fechamento(df_fechamento: pd.DataFrame) -> pd.Da
 # -----------------------------------------------------------------------------
 # Persistência Atômica (Reconstrução Completa e Cargas Incrementais)
 # -----------------------------------------------------------------------------
-def _inserir_fechamento(
-    con: duckdb.DuckDBPyConnection,
-    df_fech: pd.DataFrame,
+def _sql_valor_fechamento(
     *,
     valor_improdutiva_fallback: float | None = None,
     motivos_improdutiva_zerados: Sequence[str] | None = None,
-) -> None:
-    if df_fech.empty:
-        return
-    cols_seguras = [_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS]
-    cols_sql = ", ".join(cols_seguras)
+) -> tuple[str, list[Any]]:
+    """Preço por linha compartilhado pela prévia diária e pela gravação do fechamento."""
     motivos_zerados_norm = [
         normalizar_chave_texto(m) for m in (motivos_improdutiva_zerados or []) if normalizar_chave_texto(m)
     ]
@@ -980,7 +975,7 @@ def _inserir_fechamento(
         placeholders = ", ".join(["?"] * len(motivos_zerados_norm))
         expr_nao_concluido = (
             f"WHEN t._status_norm = 'nao concluido' AND "
-            f"LOWER(strip_accents(TRIM(COALESCE(t.motivo_nao_execucao_padronizado, t.motivo_nao_execucao, '')))) "
+            r"regexp_replace(LOWER(strip_accents(TRIM(COALESCE(t.motivo_nao_execucao_padronizado, t.motivo_nao_execucao, '')))), '\s+', ' ', 'g') "
             f"IN ({placeholders}) THEN CAST(0.00 AS DECIMAL(12, 4)) "
             f"WHEN t._status_norm = 'nao concluido' THEN {expr_improd_base}"
         )
@@ -988,19 +983,32 @@ def _inserir_fechamento(
     else:
         expr_nao_concluido = f"WHEN t._status_norm = 'nao concluido' THEN {expr_improd_base}"
 
+    return f"""COALESCE(
+        CAST(t.valor_item AS DECIMAL(12, 4)),
+        CASE
+            WHEN t._status_norm = 'concluido' THEN CAST(sv.valor_concluido AS DECIMAL(12, 4))
+            {expr_nao_concluido}
+            ELSE CAST(0.00 AS DECIMAL(12, 4))
+        END
+    )""", params_sql
+
+
+def _inserir_fechamento(
+    con: duckdb.DuckDBPyConnection,
+    df_fech: pd.DataFrame,
+    *,
+    valor_improdutiva_fallback: float | None = None,
+    motivos_improdutiva_zerados: Sequence[str] | None = None,
+) -> None:
+    if df_fech.empty:
+        return
+    cols_sql = ", ".join(_identificador_sql_seguro(c) for c in COLUNAS_FECHAMENTO_COMPLETAS)
+    valor_sql, params_sql = _sql_valor_fechamento(
+        valor_improdutiva_fallback=valor_improdutiva_fallback,
+        motivos_improdutiva_zerados=motivos_improdutiva_zerados,
+    )
     select_exprs = [
-        (
-            f"""COALESCE(
-                CAST(t.valor_item AS DECIMAL(12, 4)),
-                CASE
-                    WHEN t._status_norm = 'concluido'     THEN CAST(sv.valor_concluido AS DECIMAL(12, 4))
-                    {expr_nao_concluido}
-                    ELSE CAST(0.00 AS DECIMAL(12, 4))
-                END
-            ) AS valor_item"""
-            if c == "valor_item"
-            else f"t.{_identificador_sql_seguro(c)}"
-        )
+        f"{valor_sql} AS valor_item" if c == "valor_item" else f"t.{_identificador_sql_seguro(c)}"
         for c in COLUNAS_FECHAMENTO_COMPLETAS
     ]
     select_sql = ",\n            ".join(select_exprs)
@@ -1412,6 +1420,11 @@ def adicionar_ou_atualizar_ciclo_fechamento(
         try:
             for ch in chaves_ciclos:
                 con.execute(f"DELETE FROM {TABELA_FECHAMENTO} WHERE _ciclo_norm = ?", [ch])
+            # Ao fechar o ciclo, retirar também as prévias operacionais desse período.
+            if con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='_corte_diarias'").fetchone():
+                for ciclo in ciclos_novos:
+                    con.execute("DELETE FROM _corte_auxiliares WHERE ciclo=?", [ciclo])
+                    con.execute("DELETE FROM _corte_diarias WHERE ciclo=?", [ciclo])
             _inserir_servicos(con, df_sv_novos, atualizar_existentes=True)
             _inserir_fechamento(
                 con,
@@ -4418,6 +4431,10 @@ def obter_opcoes_filtros_painel_banco(
         params.append(ciclo_resolvido)
 
     with _usar_conexao(fonte, read_only=True) as con:
+        dias = [str(r[0]) for r in con.execute(
+            f"SELECT DISTINCT data_atividade FROM {VIEW_ENRIQUECIDA} {where_sql} ORDER BY 1 DESC",
+            params,
+        ).fetchall() if r[0]]
         regionais_raw = [
             str(r[0])
             for r in con.execute(
@@ -4497,6 +4514,7 @@ def obter_opcoes_filtros_painel_banco(
     return {
         "ciclos": ciclos,
         "ciclo_selecionado": ciclo_resolvido,
+        "dias": dias,
         "regionais": _ordenar_regionais(regionais_raw),
         "veiculos": veiculos_ordenados or ["Moto", "Carro"],
         "equipes": equipes_raw,
@@ -4510,6 +4528,7 @@ def consultar_painel_producao_banco(
     fonte: Path | str | duckdb.DuckDBPyConnection,
     *,
     ciclo: str | None = None,
+    dia: str | None = None,
     regionais: list[str] | None = None,
     veiculos: list[str] | None = None,
     equipes: list[str] | None = None,
@@ -4574,6 +4593,9 @@ def consultar_painel_producao_banco(
 
     condicoes: list[str] = ["nome_equipe IS NOT NULL", "TRIM(nome_equipe) <> ''"]
     params: list[Any] = []
+    if dia:
+        condicoes.append("data_atividade = CAST(? AS DATE)")
+        params.append(dia)
 
     if ciclo_resolvido:
         condicoes.append("ciclo = ?")
@@ -4638,7 +4660,10 @@ def consultar_painel_producao_banco(
             COUNT(dentro_do_sla) AS sla_avaliados,
             COALESCE(SUM(valor_final), 0) AS faturamento,
             COUNT(DISTINCT data_atividade) AS dias_trabalhados,
-            COUNT(DISTINCT ciclo) AS ciclos_ativos
+            COUNT(DISTINCT ciclo) AS ciclos_ativos,
+            COUNT(DISTINCT ordem_servico) FILTER (
+                WHERE aba_origem LIKE 'diaria-%' AND status_norm IN ('pendente', 'em rota', 'iniciado')
+            ) AS abertas_diarias
         FROM {VIEW_ENRIQUECIDA}
         WHERE {where_clause}
         GROUP BY 1, 2, 3
@@ -4662,7 +4687,7 @@ def consultar_painel_producao_banco(
 
             concluidas = int(r[8] or 0)
             improdutivas = int(r[9] or 0)
-            total_os = concluidas + improdutivas if eh_os_unica else int(r[7] or 0)
+            total_os = concluidas + improdutivas + int(r[15]) if eh_os_unica else int(r[7] or 0)
             if ocultar_zerados and concluidas <= 0:
                 continue
 
