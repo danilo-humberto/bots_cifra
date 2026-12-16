@@ -371,3 +371,207 @@ def test_sincronizacao_google_sheets_sqlite_pasta_e_idempotencia(tmp_path: Path)
     res_pasta = executar_sincronizacao_fonte(f_pasta["id"], caminho=sync_cfg, caminho_banco_fte=db_fte)
     assert res_pasta["status"] == "sucesso"
     assert len(listar_historico_sync(limite=10, caminho=sync_cfg)) >= 4
+
+
+def test_resumo_executivo_top10_piores_carro_moto_dias_e_projecao_ciclo_em_andamento(
+    tmp_path: Path,
+) -> None:
+    """Valida Top 10 piores equipes (Carro e Moto), dias trabalhados, R$/dia e projeção em ciclo em andamento."""
+    from datetime import date, timedelta
+
+    fech_xlsx = tmp_path / "fech_projecao.xlsx"
+    eq_xlsx = tmp_path / "eq_projecao.xlsx"
+    db_corte = tmp_path / "corte_projecao.duckdb"
+
+    def _gerar_dias_uteis(inicio: date, qtd: int) -> list[date]:
+        dias: list[date] = []
+        d = inicio
+        while len(dias) < qtd:
+            if d.weekday() < 5:
+                dias.append(d)
+            d += timedelta(days=1)
+        return dias
+
+    # 12 equipes Carro + 12 equipes Moto (7ª coluna = Veículo, conforme aba Códigos TOA)
+    equipes_cfg: list[dict[str, str]] = []
+    for i in range(1, 13):
+        equipes_cfg.append(
+            {
+                "Código": f"SER2{i:02d}C",
+                "Colaborador": f"EQUIPE CARRO {i:02d}",
+                "Função": "AGENTE",
+                "Contrato": "CORTE",
+                "Cidade": "ARACAJU",
+                "META": "",
+                "Veículo": "Carro",
+            }
+        )
+        equipes_cfg.append(
+            {
+                "Código": f"SER1{i:02d}T",
+                "Colaborador": f"EQUIPE MOTO {i:02d}",
+                "Função": "AGENTE",
+                "Contrato": "CORTE",
+                "Cidade": "ARACAJU",
+                "META": "",
+                "Veículo": "Moto",
+            }
+        )
+
+    linhas: list[dict[str, Any]] = []
+    seq = 1
+
+    # 2 ciclos anteriores fechados com exatamente 22 dias úteis cada
+    for ciclo_nome, data_ini in [("10/08/2026", date(2026, 8, 10)), ("10/09/2026", date(2026, 9, 10))]:
+        for d in _gerar_dias_uteis(data_ini, 22):
+            linhas.append(
+                {
+                    "id": str(seq),
+                    "data": d.strftime("%d/%m/%Y"),
+                    "status_atividade": "Concluído",
+                    "nome_morador": "MORADOR_SECRETO_CORTE",
+                    "endereco": "RUA_PRIVADA_CORTE_999",
+                    "bairro": "Centro",
+                    "cidade": "Aracaju",
+                    "tipo_atividade": "Suspensão",
+                    "ordem_servico": f"OS-ANT-{seq}",
+                    "descricao_servico": "513902 - SUSPENSÃO CAVALETE",
+                    "equipe": "SER201C",
+                    "origem": "Metropolitano",
+                    "Valor Item": 100.00,
+                    "ciclo": ciclo_nome,
+                }
+            )
+            seq += 1
+
+    # Ciclo atual em andamento: 10 dias úteis trabalhados
+    dias_atual = _gerar_dias_uteis(date(2026, 10, 10), 10)
+    for i in range(1, 13):
+        # Equipe i faz i OS no ciclo (CAR01/MOT01 são as piores, CAR12/MOT12 as melhores)
+        for k in range(i):
+            d = dias_atual[k % len(dias_atual)]
+            linhas.append(
+                {
+                    "id": str(seq),
+                    "data": d.strftime("%d/%m/%Y"),
+                    "status_atividade": "Concluído",
+                    "nome_morador": "MORADOR_SECRETO_CORTE",
+                    "endereco": "RUA_PRIVADA_CORTE_999",
+                    "bairro": "Centro",
+                    "cidade": "Aracaju",
+                    "tipo_atividade": "Suspensão",
+                    "ordem_servico": f"OS-CAR-{i}-{k}",
+                    "descricao_servico": "513902 - SUSPENSÃO CAVALETE",
+                    "equipe": f"SER2{i:02d}C",
+                    "origem": "Metropolitano",
+                    "Valor Item": 50.00,
+                    "ciclo": "10/10/2026",
+                }
+            )
+            seq += 1
+            linhas.append(
+                {
+                    "id": str(seq),
+                    "data": d.strftime("%d/%m/%Y"),
+                    "status_atividade": "Concluído",
+                    "nome_morador": "MORADOR_SECRETO_CORTE",
+                    "endereco": "RUA_PRIVADA_CORTE_999",
+                    "bairro": "Centro",
+                    "cidade": "Aracaju",
+                    "tipo_atividade": "Suspensão",
+                    "ordem_servico": f"OS-MOT-{i}-{k}",
+                    "descricao_servico": "513902 - SUSPENSÃO CAVALETE",
+                    "equipe": f"SER1{i:02d}T",
+                    "origem": "Metropolitano",
+                    "Valor Item": 20.00,
+                    "ciclo": "10/10/2026",
+                }
+            )
+            seq += 1
+
+    df_all = pd.DataFrame(linhas)
+    with pd.ExcelWriter(fech_xlsx, engine="openpyxl") as wr:
+        for aba, cic in [("08", "10/08/2026"), ("09", "10/09/2026"), ("10", "10/10/2026")]:
+            df_all[df_all["ciclo"] == cic].to_excel(wr, sheet_name=aba, index=False)
+
+    with pd.ExcelWriter(eq_xlsx, engine="openpyxl") as wr:
+        pd.DataFrame(equipes_cfg).to_excel(wr, sheet_name="Códigos TOA", index=False)
+
+    banco.reconstruir_banco_completo(fech_xlsx, fonte_equipes=eq_xlsx, caminho_banco=db_corte)
+
+    # 1) Ciclo em andamento (10/10/2026): 10 dias trabalhados sobre base padrão de 24 dias úteis
+    dados = montar_dados_resumo_executivo_corte(
+        db_corte,
+        ciclo="10/10/2026",
+        metas_config={"Moto": 500, "Carro": 60},
+    )
+    assert dados["encontrado"] is True
+    proj = dados["projecao"]
+    assert proj["ciclo_em_andamento"] is True
+    assert proj["dias_trabalhados_ciclo"] == 10
+    assert proj["dias_uteis_referencia"] == 24
+    assert proj["dias_restantes"] == 14
+    assert proj["progresso_ciclo_pct"] == pytest.approx(41.7)
+
+    # Total faturamento ciclo atual = sum(1..12)*(50+20) = 78 * 70 = R$ 5.460,00 -> R$ 546,00/dia -> 24d = R$ 13.104,00
+    assert dados["kpis"]["faturamento_total"] == pytest.approx(5460.0)
+    assert dados["kpis"]["faturamento_por_dia"] == pytest.approx(546.0)
+    assert proj["projecao_faturamento"] == pytest.approx(13104.0)
+    # Total OS concluídas = 78*2 = 156 -> 15.6/dia -> 24d = 374 OS
+    assert proj["projecao_os_concluidas"] == 374
+
+    # Top 10 piores divididos em Carro e Moto
+    piores_carro = dados["ofensores"]["top_piores_carro"]
+    piores_moto = dados["ofensores"]["top_piores_moto"]
+    assert len(piores_carro) == 10
+    assert len(piores_moto) == 10
+    assert all(e["tipo_veiculo"] == "Carro" for e in piores_carro)
+    assert all(e["tipo_veiculo"] == "Moto" for e in piores_moto)
+    assert piores_carro[0]["equipe"] == "EQUIPE CARRO 01"
+    assert piores_carro[0]["dias_trabalhados"] == 1
+    assert piores_carro[0]["faturamento_por_dia"] == pytest.approx(50.0)
+    assert piores_carro[-1]["equipe"] == "EQUIPE CARRO 10"
+    assert piores_moto[0]["equipe"] == "EQUIPE MOTO 01"
+    assert piores_moto[0]["faturamento_por_dia"] == pytest.approx(20.0)
+    assert piores_moto[-1]["equipe"] == "EQUIPE MOTO 10"
+
+    # Markdown e PDF com todas as seções novas e 100% LGPD-safe
+    md_txt = gerar_resumo_executivo_markdown(dados)
+    assert "Projeção de Fechamento (Ciclo em Andamento)" in md_txt
+    assert "10 de 24 dias úteis" in md_txt
+    assert "R$ 546,00" in md_txt
+    assert "R$ 13.104,00" in md_txt
+    assert "p,p," not in md_txt
+    assert "Top 10 Piores Equipes — Carro" in md_txt
+    assert "Top 10 Piores Equipes — Moto" in md_txt
+    assert "EQUIPE CARRO 01" in md_txt
+    assert "EQUIPE MOTO 01" in md_txt
+    _garantir_sem_lgpd(md_txt)
+
+    pdf_bytes = gerar_resumo_executivo_pdf(dados)
+    assert pdf_bytes.startswith(b"%PDF")
+    txt_pdf = _extrair_texto_pdf(pdf_bytes)
+    assert "PROJECAO DE FECHAMENTO" in txt_pdf
+    assert "Ticket Medio / OS: R$ 35,00" in txt_pdf
+    assert "p,p," not in txt_pdf
+    assert "Auditoria de Campo:" not in txt_pdf
+    assert "Pendencias de Cadastro:" not in txt_pdf
+    assert "Top 10 Piores Equipes - Carro" in txt_pdf
+    assert "Top 10 Piores Equipes - Moto" in txt_pdf
+    assert "EQUIPE CARRO 01" in txt_pdf
+    assert "EQUIPE MOTO 01" in txt_pdf
+    _garantir_sem_lgpd(pdf_bytes)
+
+    # 2) Ciclo anterior fechado (10/09/2026) NÃO deve gerar projeção
+    dados_fechado = montar_dados_resumo_executivo_corte(
+        db_corte,
+        ciclo="10/09/2026",
+        metas_config={"Moto": 500, "Carro": 60},
+    )
+    assert dados_fechado["projecao"]["ciclo_em_andamento"] is False
+    md_fechado = gerar_resumo_executivo_markdown(dados_fechado)
+    assert "Projeção de Fechamento (Ciclo em Andamento)" not in md_fechado
+    pdf_fechado = gerar_resumo_executivo_pdf(dados_fechado)
+    txt_pdf_fechado = _extrair_texto_pdf(pdf_fechado)
+    assert "PROJECAO DE FECHAMENTO" not in txt_pdf_fechado
+    assert "Ciclo Finalizado" in txt_pdf_fechado
