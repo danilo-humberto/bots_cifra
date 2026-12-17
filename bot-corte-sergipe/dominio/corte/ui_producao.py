@@ -29,6 +29,7 @@ from dominio.corte.banco import (
 from core.config import MODO_CONTAGEM_UNICA
 from core.contratos import CONTRATO_CADASTRO, CONTRATO_CORTE
 from core.ui_sync_api import renderizar_bloco_resumo_executivo_corte
+from core.ui_whatsapp import renderizar_envio_whatsapp
 from dominio.corte.relatorios import (
     gerar_pdf_a4_paisagem,
     gerar_resumo_whatsapp,
@@ -681,6 +682,7 @@ def renderizar_view_producao_metas(
             width="stretch",
         )
 
+    renderizar_envio_whatsapp(texto_wpp)
     with st.expander("👁️ Visualizar texto do Resumo WhatsApp", expanded=False):
         st.code(texto_wpp, language="markdown")
 

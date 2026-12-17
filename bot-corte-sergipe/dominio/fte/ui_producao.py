@@ -38,6 +38,7 @@ from dominio.fte.banco import (
 )
 from core.config import META_AGENTE_FTE_PADRAO, salvar_config_fte
 from core.ui_sync_api import renderizar_bloco_resumo_executivo_fte
+from core.ui_whatsapp import renderizar_envio_whatsapp
 from dominio.fte.relatorios import (
     gerar_csv_producao_fte,
     gerar_pdf_a4_paisagem_fte,
@@ -904,6 +905,7 @@ def renderizar_view_producao_metas_fte(
             key="fte_painel_dl_pdf_a4",
         )
 
+    renderizar_envio_whatsapp(texto_wpp)
     with st.expander("👁️ Visualizar texto do Resumo WhatsApp", expanded=False):
         st.code(texto_wpp, language="markdown")
 
